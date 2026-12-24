@@ -26,7 +26,22 @@ module ActiveRecord
       db
     rescue ex
       raise ConnectionNotEstablished.new(
-        "Failed to connect to #{url.gsub(/\/\/[^@]*@/, "//***@")}: #{ex.message}")
+        "Failed to connect to #{url.gsub(/\/\/[^@]*@/, "//***@")}: #{error_detail(ex)}")
+    end
+
+    # Flatten the exception cause chain into one line. The real reason a
+    # connect failed sits deep: DB::ConnectionRefused carries no message,
+    # PQ::ConnectionError only "Cannot establish connection", and the
+    # libpq/OS detail is one `cause` deeper. Without this the
+    # ConnectionNotEstablished message ends in a bare ": ".
+    private def self.error_detail(ex : Exception?) : String
+      messages = [] of String
+      while ex
+        message = ex.message.to_s
+        messages << message unless message.empty? || messages.includes?(message)
+        ex = ex.cause
+      end
+      messages.join(" :: ")
     end
 
     # Adapter of the live connection ("postgres", "sqlite3", ...).
