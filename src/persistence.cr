@@ -205,6 +205,12 @@ module ActiveRecord
           end
           self.destroyed = true
           self.new_record = false
+          # keep this tail statement: same codegen bug as __wrap_around_save
+          # (see the note above) — a Bool-typed last expression (`new_record=`
+          # from `property?` returns Bool) miscompiles the virtual dispatch on
+          # STI-parent receivers; here it traps on `brk` instead of silently
+          # skipping. Any Nil statement after the captured write restores it.
+          nil
         })
         __run_after_destroy
         __run_after_commit(:destroy) unless tx
