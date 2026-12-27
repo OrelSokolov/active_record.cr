@@ -9,7 +9,9 @@
 # 1+2+5+10+15+20+25+25 ≈ ступени эскалации).
 #
 # Равномерные 500µs дают честный round-robin между писателями без
-# эскалации. Хендлер спит в C (LibC.usleep), блокируя event-loop — это
+# эскалации. Хендлер спит в C (usleep, на Windows — Sleep(1): POSIX usleep
+# у MSVC нет, гранулярность kernel32 Sleep — один тик таймера), блокируя
+# event-loop — это
 # безопасно ровно до тех пор, пока держатель write-lock'а живёт в ДРУГОМ
 # процессе (fork-воркеры) или в единственной writer-фибере — см.
 # Campfire::WriteQueue в once-campfire-crails: в процессе за write-lock
@@ -22,12 +24,22 @@ lib LibSQLite3Busy
   fun handler = sqlite3_busy_handler(db : Void*,
     cb : (Void*, Int32 -> Int32), arg : Void*) : Int32
 
-  fun usleep(useconds : UInt32) : Int32
+  {% if flag?(:windows) %}
+    # MSVC не поставляет usleep; kernel32 Sleep спит целыми миллисекундами,
+    # так что честная пауза 500µs на Windows вырождается в 1 ms.
+    fun micro_sleep = Sleep(milliseconds : UInt32) : Nil
+  {% else %}
+    fun micro_sleep = usleep(useconds : UInt32) : Int32
+  {% end %}
 end
 
 fun crails_sqlite_fair_busy(arg : Void*, count : Int32) : Int32
   ActiveRecord::FairBusy.retries += 1
-  LibSQLite3Busy.usleep(500_u32)
+  {% if flag?(:windows) %}
+    LibSQLite3Busy.micro_sleep(1_u32)
+  {% else %}
+    LibSQLite3Busy.micro_sleep(500_u32)
+  {% end %}
   count < 40_000 ? 1 : 0
 end
 
