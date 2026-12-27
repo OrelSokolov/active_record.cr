@@ -409,5 +409,29 @@ describe "ActiveRecord SQLite adapter (oracle: sqlite3 CLI)" do
       url.should contain("max_pool_size=1")
     end
   end
+
+  describe "unique violations" do
+    # SQLite3::Exception is not a DB::Error, and SQLite reports "UNIQUE
+    # constraint failed" rather than PostgreSQL's "duplicate key": save!
+    # must still raise ActiveRecord::RecordNotUnique (controllers rescue it).
+    it "raises RecordNotUnique on a UNIQUE constraint" do
+      conn = ActiveRecord::Base.connection
+      index = "index_messages_on_client_message_id_ru"
+      conn.exec(%(CREATE UNIQUE INDEX "#{index}" ON "messages" ("client_message_id")))
+      Message.create!({"room_id" => 1_i64, "body" => "one", "client_message_id" => "record_not_unique"})
+      begin
+        raised = begin
+          Message.create!({"room_id" => 1_i64, "body" => "two", "client_message_id" => "record_not_unique"})
+          false
+        rescue e : ActiveRecord::RecordNotUnique
+          true
+        end
+        raised.should be_true
+      ensure
+        conn.exec(%(DROP INDEX "#{index}"))
+        conn.exec("DELETE FROM messages WHERE client_message_id = 'record_not_unique'")
+      end
+    end
+  end
 end
 {% end %}

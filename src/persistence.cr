@@ -121,9 +121,13 @@ module ActiveRecord
           __run_after_commit(tx_event) unless tx
         end
         saved
-      rescue ex : DB::Error | PQ::PQError
+      rescue ex : DB::Error | PQ::PQError | SQLite3::Exception
         __run_after_rollback(tx_event) unless tx
-        raise RecordNotUnique.new(ex.message) if ex.message.try(&.includes?("duplicate key"))
+        # "duplicate key" is PostgreSQL, "UNIQUE constraint failed" is SQLite
+        # (SQLite3::Exception is not a DB::Error — it needs its own rescue)
+        if (msg = ex.message) && (msg.includes?("duplicate key") || msg.includes?("UNIQUE constraint"))
+          raise RecordNotUnique.new(msg)
+        end
         raise ex
       end
     end
