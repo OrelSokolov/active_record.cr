@@ -1177,7 +1177,12 @@ module ActiveRecord
             {% super_is_model = true %}
           {% end %}
         {% end %}
-        {% runner = __DIR__ + "/codegen_runner.cr" %}
+        # Relative to this file (a leading "." makes `run` resolve against
+        # the file's own dir) rather than an absolute __DIR__: the compiler
+        # recognises absolute macro-run paths only by a leading "/" (POSIX),
+        # so a Windows "C:\..." went through the CRYSTAL_PATH lookup and
+        # failed with "can't find ... relative to ...".
+        {% runner = "./codegen_runner.cr" %}
         class ::{{ t.stringify.id }}
           {{ run(runner, table_class, table_arg, pk_arg, t.name.stringify).id }}
 
