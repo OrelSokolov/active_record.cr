@@ -876,8 +876,7 @@ module ActiveRecord
         {% if c[3] %}
           {% bang_msg = "#{@type.name}##{c[0].id} is nil" %}
           def {{c[0].id}}!
-            value = {{c[0].id}}
-            value || raise(NilAssertionError.new({{ bang_msg }}))
+            {{c[0].id}} || raise(NilAssertionError.new({{ bang_msg }}))
           end
         {% end %}
 
