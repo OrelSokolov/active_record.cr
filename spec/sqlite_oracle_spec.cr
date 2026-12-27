@@ -114,12 +114,46 @@ describe "ActiveRecord SQLite adapter (oracle: sqlite3 CLI)" do
     end
 
     it "installs the fair busy handler over busy_timeout (0.1.4+)" do
-      # configure_adapter runs PRAGMA busy_timeout first, then FairBusy
-      # replaces that handler with uniform 500µs retries — sqlite resets
-      # the timeout to 0 once a custom busy handler is installed, so 0
-      # here PROVES the fair handler is the active one.
-      ActiveRecord::Base.connection.query_one("PRAGMA busy_timeout", as: Int64)
-        .should eq(0_i64)
+      # PRAGMA busy_timeout is NOT reset by installing a custom busy
+      # handler (sqlite3_busy_handler swaps only xFunc; the busyTimeout
+      # field keeps its old value — verified on SQLite 3.51.0), so "0"
+      # read back through the pragma proves nothing. Behavioral oracle
+      # instead: a separate sqlite3 CLI process holds the write lock
+      # (BEGIN IMMEDIATE + a CPU-spinning CTE, ~300ms), the contended
+      # write through the AR connection spins inside the fair handler —
+      # FairBusy.retries grows — and lands once the holder commits.
+      retries_before = ActiveRecord::FairBusy.retries
+
+      holder = Process.new("sqlite3", [DB_PATH], input: :pipe, error: STDERR)
+      # busy_timeout keeps the holder patient while the lock-probe below
+      # momentarily takes and releases the write lock.
+      holder.input << "PRAGMA busy_timeout=10000;\n"
+      holder.input << "BEGIN IMMEDIATE;\n"
+      holder.input << "UPDATE rooms SET name=name;\n"
+      holder.input << "WITH RECURSIVE spin(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM spin WHERE x<5000000) SELECT count(*) FROM spin;\n"
+      holder.input << "COMMIT;\n"
+      holder.input.close
+
+      # Wait until the holder owns the write lock: a raw probe connection
+      # with busy_timeout=0 fails BEGIN IMMEDIATE instantly while the
+      # lock is taken.
+      probe = DB.open("sqlite3://#{DB_PATH}?busy_timeout=0")
+      200.times do
+        begin
+          probe.exec("BEGIN IMMEDIATE")
+          probe.exec("ROLLBACK")
+        rescue SQLite3::Exception
+          break
+        end
+        sleep 10.milliseconds
+      end
+      probe.close
+
+      # Contended write: SQLITE_BUSY, retries inside the fair handler,
+      # then succeeds after the holder's COMMIT.
+      ActiveRecord::Base.connection.exec("UPDATE rooms SET name=name")
+      holder.wait.success?.should be_true
+      ActiveRecord::FairBusy.retries.should be > retries_before
     end
 
     it "sets journal_size_limit=64MB" do

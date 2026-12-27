@@ -41,9 +41,42 @@ describe "ActiveRecord SQLite immediate transactions" do
     conn = ActiveRecord::Base.connection
     conn.query_one("PRAGMA journal_mode", as: String).downcase.should eq("wal")
     conn.query_one("PRAGMA synchronous", as: Int64).should eq(1_i64) # NORMAL
-    # busy_timeout читается 0: дефолтный хендлер подменён fair busy
-    # handler (равномерные 500µs вместо эскалирующих 1→100ms).
-    conn.query_one("PRAGMA busy_timeout", as: Int64).should eq(0_i64)
+    # Fair busy handler активен поверх busy_timeout: PRAGMA busy_timeout
+    # НЕ сбрасывается установкой кастом-хендлера (sqlite3_busy_handler
+    # подменяет только xFunc, поле busyTimeout хранит старое значение),
+    # так что ноль через прагму ничего не доказывает. Поведенческий
+    # оракул: процесс sqlite3 CLI держит write-lock (BEGIN IMMEDIATE +
+    # CPU-CTE), конкурентная запись через AR крутится в fair-хендлере —
+    # счётчик FairBusy.retries растёт, запись проходит после COMMIT.
+    retries_before = ActiveRecord::FairBusy.retries
+
+    holder = Process.new("sqlite3", [DB_PATH], input: :pipe, error: STDERR)
+    # busy_timeout держит процесс терпеливым, пока пробник ниже
+    # мгновенно берёт и отпускает write-lock.
+    holder.input << "PRAGMA busy_timeout=10000;\n"
+    holder.input << "BEGIN IMMEDIATE;\n"
+    holder.input << "UPDATE rooms SET name=name;\n"
+    holder.input << "WITH RECURSIVE spin(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM spin WHERE x<5000000) SELECT count(*) FROM spin;\n"
+    holder.input << "COMMIT;\n"
+    holder.input.close
+
+    # Дождаться захвата write-lock'а держателем: сырой пробник с
+    # busy_timeout=0 мгновенно ловит "database is locked".
+    probe = DB.open("sqlite3://#{DB_PATH}?busy_timeout=0")
+    200.times do
+      begin
+        probe.exec("BEGIN IMMEDIATE")
+        probe.exec("ROLLBACK")
+      rescue SQLite3::Exception
+        break
+      end
+      sleep 10.milliseconds
+    end
+    probe.close
+
+    conn.exec("UPDATE rooms SET name=name")
+    holder.wait.success?.should be_true
+    ActiveRecord::FairBusy.retries.should be > retries_before
   end
 
   it "begins the outermost transaction IMMEDIATE (write-lock at BEGIN)" do

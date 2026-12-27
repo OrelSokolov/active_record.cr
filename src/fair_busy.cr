@@ -26,12 +26,23 @@ lib LibSQLite3Busy
 end
 
 fun crails_sqlite_fair_busy(arg : Void*, count : Int32) : Int32
+  ActiveRecord::FairBusy.retries += 1
   LibSQLite3Busy.usleep(500_u32)
   count < 40_000 ? 1 : 0
 end
 
 module ActiveRecord
   module FairBusy
+    # Счётчик вызовов хендлера. PRAGMA busy_timeout НЕ сбрасывается при
+    # установке кастом-хендлера (sqlite3_busy_handler подменяет только
+    # xFunc, поле busyTimeout сохраняет старое значение — проверено на
+    # SQLite 3.51.0), поэтому чтение прагмы не доказывает активность
+    # хендлера: единственное честное доказательство — рост счётчика при
+    # конкурентном SQLITE_BUSY. Atomic тут не годится — это struct,
+    # class_getter вернул бы копию; plain Int64 достаточно: хендлер
+    # крутится в единственном event-loop.
+    class_property retries = 0
+
     # Подменяет дефолтный (эскалирующий) busy-хендлер соединения.
     def self.install(conn : SQLite3::Connection) : Nil
       LibSQLite3Busy.handler(conn.to_unsafe.as(Pointer(Void)),
