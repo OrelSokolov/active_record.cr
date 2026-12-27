@@ -1,14 +1,14 @@
-# Schema dump → db/schema.cr (Rails schema.rb syntax, 1:1) plus the YAML
-# fallback (db/schema.yml, the codegen_runner input for model attributes).
+# Schema dump → db/schema.cr (Rails schema.rb syntax, the single source of
+# truth: `crails db:schema:load` round-trips the same file and the model
+# codegen reads it — codegen_runner.cr).
 #
-# dump_cr output is byte-exact against the oracle: oracle/schema.rb runs the
-# same migrations with the ORIGINAL activerecord 8.1.4 and captures its
+# PostgreSQL output is byte-exact against the oracle: oracle/schema.rb runs
+# the same migrations with the ORIGINAL activerecord 8.1.4 and captures its
 # SchemaDumper.dump (oracle/schema_expected.cr) — only two mechanical
 # Ruby→Crystal tweaks are applied there (`require` line, typed `[] of Int64`).
+# SQLite emits the same DSL from PRAGMA introspection (dump_cr_sqlite).
 #
 # Used by `crails db:migrate / db:schema:dump / db:schema:load`.
-
-require "yaml"
 
 module ActiveRecord
   module SchemaDumper
@@ -31,7 +31,12 @@ module ActiveRecord
 
     # --- db/schema.cr (primary) ---------------------------------------------
 
+    # SQLite gets the same Rails schema.rb syntax from PRAGMA introspection.
     def self.dump_cr : String
+      Base.sqlite? ? dump_cr_sqlite : dump_cr_pg
+    end
+
+    def self.dump_cr_pg : String
       conn = Base.connection
 
       columns = conn.query_all(<<-SQL, as: {String, String, String, Bool, String?, String, String, String, String})
@@ -174,7 +179,7 @@ module ActiveRecord
     end
 
     def self.dump_cr_to_file(path : String = "db/schema.cr") : Int32
-      tables = Base.connection.query_all(<<-SQL, as: String).size
+      count = Base.sqlite? ? sqlite_table_names.size : Base.connection.query_all(<<-SQL, as: String).size
         SELECT c.table_name
         FROM information_schema.columns c
         JOIN information_schema.tables t
@@ -185,13 +190,144 @@ module ActiveRecord
       SQL
       Dir.mkdir_p(File.dirname(path)) unless File.dirname(path) == "."
       File.write(path, dump_cr)
-      tables
+      count
     end
 
-    # --- db/schema.yml (fallback: model codegen input) ------------------------
+    # --- SQLite: the same DSL from PRAGMA introspection -----------------------
+    #
+    # Fidelity notes vs the PostgreSQL dump: SQLite has no extension registry
+    # (no enable_extension lines), CHECK constraints are not introspectable
+    # without re-parsing the stored CREATE TABLE DDL (skipped), and only
+    # single-column FKs with an "id" target and default ON UPDATE/ON DELETE
+    # actions are emitted (the add_foreign_key subset migrations support).
 
-    # A dumped index: everything needed to rebuild it (the admin/CRUD-from-
-    # schema.yml consumer reads these; attribute codegen ignores the key).
+    def self.dump_cr_sqlite : String
+      conn = Base.connection
+      tables = sqlite_table_names
+      indexes = sqlite_indexes
+
+      # SQLite's schema_migrations column has TEXT affinity (varchar
+      # declaration), so versions come back as strings — read text and
+      # parse; missing table / junk falls back to 0.
+      version = begin
+        conn.query_one("SELECT COALESCE(MAX(version), '0') FROM schema_migrations", as: String).to_i64
+      rescue
+        0_i64
+      end
+
+      # PRAGMA table_info, collected per table (no nested result sets):
+      # {name, udt, nullable, default, pk flag}. Declared types normalize to
+      # the PostgreSQL udt vocabulary dsl_type speaks (sqlite_udt), so
+      # column_line is shared with the PostgreSQL path.
+      columns = {} of String => Array({String, String, Bool, String?, Int64})
+      tables.each do |table|
+        cols = columns[table] = [] of {String, String, Bool, String?, Int64}
+        conn.query("PRAGMA table_info(#{quote_ident_sqlite(table)})") do |rs|
+          rs.each do
+            rs.read(Int32) # cid
+            name = rs.read(String)
+            declared = rs.read(String)
+            notnull = rs.read(Int64)
+            default = rs.read(String?)
+            pk = rs.read(Int64)
+            # INTEGER PRIMARY KEY reports notnull=0 while being NOT NULL;
+            # any pk flag (composite pks are 1..n) means NO NULLs.
+            cols << {name, sqlite_udt(declared),
+                     !(notnull == 1_i64 || pk > 0), default, pk}
+          end
+        end
+      end
+
+      # Single-column FKs with an "id" target and default actions
+      # {from-table, to-table, from-column}.
+      fks = [] of {String, String, String}
+      tables.each do |table|
+        rows = conn.query_all("PRAGMA foreign_key_list(#{quote_ident_sqlite(table)})",
+          as: {Int32, Int32, String, String, String, String, String, String})
+        rows.group_by(&.[0]).each_value do |group|
+          next unless group.size == 1 # composite FKs: not representable
+          _id, _seq, to, from, to_col, on_update, on_delete, _match = group[0]
+          next unless to_col == "id" && on_update == "NO ACTION" && on_delete == "NO ACTION"
+          fks << {table, to, from}
+        end
+      end
+
+      String.build do |s|
+        s << %(require "active_record_cr"\n\n)
+        HEADER.each_line { |line| s << line << '\n' }
+        s << '\n'
+        s << "ActiveRecord::Schema[8.1].define(version: #{format_version(version)}) do\n"
+        tables.each do |table|
+          s << '\n'
+          cols = columns[table]
+          pk_cols = cols.select { |c| c[4] > 0 }
+          # A lone INTEGER "id" pk is the rowid alias — what create_table's
+          # implicit id provides; it is NOT re-emitted (schema.rb style,
+          # like the PG serial id). Everything else (no pk, composite pk,
+          # non-id or non-integer pk) is explicit: id: false + all columns.
+          implicit_id = pk_cols.size == 1 && pk_cols[0][0] == "id" &&
+                        pk_cols[0][1].in?("int4", "int8")
+          opts = pk_cols.empty? || implicit_id ? "" : ", id: false"
+          s << %(  create_table #{table.inspect}#{opts}, force: :cascade do |t|\n)
+          cols.each do |(name, udt, nullable, default, _pk)|
+            next if implicit_id && name == "id"
+            s << column_line(name, udt, nullable,
+              sqlite_default_literal(udt, default), "", "", "", "", dsl_default: true)
+          end
+          indexes[table]?.try &.sort_by(&.name).each do |idx|
+            parts = ["name: #{idx.name.inspect}"]
+            parts << "unique: true" if idx.unique
+            parts << "where: #{idx.where.inspect}" if idx.where
+            s << %(    t.index [#{idx.columns.map(&.inspect).join(", ")}], #{parts.join(", ")}\n)
+          end
+          s << "  end\n"
+        end
+        unless fks.empty?
+          s << '\n'
+          fks.each do |(from, to, column)|
+            suffix = column == Migrations.singularize(to) + "_id" ? "" : ", column: #{column.inspect}"
+            s << "  add_foreign_key #{from.inspect}, #{to.inspect}#{suffix}\n"
+          end
+        end
+        s << "end\n"
+      end
+    end
+
+    # SQLite column default (PRAGMA form: `'open'`, `0`, `CURRENT_TIMESTAMP`)
+    # → DSL literal. Expression-ish defaults are skipped, exactly like the
+    # PostgreSQL default_literal.
+    def self.sqlite_default_literal(udt : String, default : String?) : String?
+      return nil if default.nil? || default.empty?
+      return nil if default.matches?(/\A(current_|now\(\)|datetime\('now'\)|date\('now'\))/i)
+      if m = default.match(/\A'(.*)'\z/m)
+        raw = m[1]
+        case udt
+        when "bool"
+          raw.in?("1", "t", "true", "TRUE") ? "true" : raw.in?("0", "f", "false", "FALSE") ? "false" : nil
+        when "int4", "int8"
+          raw.match(/\A-?\d+\z/) ? raw : nil
+        when "float8"
+          raw.match(/\A-?\d+(\.\d+)?\z/) ? raw : nil
+        when "json", "jsonb"
+          raw == "[]" ? "[] of Int64" : raw == "{}" ? %(::JSON.parse("{}")) : nil
+        else
+          raw.inspect
+        end
+      else
+        case udt
+        when "bool"           then default == "1" ? "true" : default == "0" ? "false" : nil
+        when "int4", "int8"   then default.match(/\A-?\d+\z/) ? default : nil
+        when "float8"         then default.match(/\A-?\d+(\.\d+)?\z/) ? default : nil
+        when "json", "jsonb"  then default == "[]" ? "[] of Int64" : nil
+        else nil
+        end
+      end
+    end
+
+    # --- shared SQLite introspection ------------------------------------------
+
+    # A dumped index: everything needed to rebuild it (dump_cr_sqlite emits
+    # it back as a t.index line).
     struct IndexDef
       attr_reader name : String
       attr_reader columns : Array(String)
@@ -200,69 +336,10 @@ module ActiveRecord
 
       def initialize(@name, @columns, @unique, @where)
       end
-
-      def to_h : Hash(String, Array(String) | Bool | String?)
-        {"name" => @name, "columns" => @columns, "unique" => @unique,
-         "where" => @where}
-      end
     end
 
-    def self.dump_to_file(path : String = "db/schema.yml") : Int32
-      sqlite = Base.sqlite?
-      rows = sqlite ? sqlite_rows : postgres_rows
-      indexes = sqlite ? sqlite_indexes : postgres_indexes
-
-      columns = {} of String => Array(Hash(String, String?))
-      rows.each do |(table, column, udt, nullable, default)|
-        entry = {"name" => column, "type" => udt, "nullable" => nullable, "default" => default}
-        (columns[table] ||= [] of Hash(String, String?)) << entry
-      end
-
-      tables = {} of String => Hash(String, Array(Hash(String, String?)) | Array(Hash(String, Array(String) | Bool | String?)))
-      columns.each do |table, cols|
-        entry = {} of String => Array(Hash(String, String?)) | Array(Hash(String, Array(String) | Bool | String?))
-        entry["columns"] = cols
-        if idx = indexes[table]?
-          entry["indexes"] = idx.map(&.to_h)
-        end
-        tables[table] = entry
-      end
-
-      Dir.mkdir_p(File.dirname(path)) unless File.dirname(path) == "."
-      File.write(path, YAML.dump(tables))
-      tables.size
-    end
-
-    # Index inventory (both adapters skip the implicit PK index; unique-
-    # constraint-backed indexes ARE included, matching dump_cr/pg_indexes).
-    def self.postgres_indexes : Hash(String, Array(IndexDef))
-      conn = Base.connection
-      pk = conn.query_all(<<-SQL, as: {String, String}).to_h
-        SELECT c.relname AS tbl, i.relname AS idx
-        FROM pg_index x
-        JOIN pg_class c ON c.oid = x.indrelid
-        JOIN pg_class i ON i.oid = x.indexrelid
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE x.indisprimary AND n.nspname = 'public'
-      SQL
-      result = {} of String => Array(IndexDef)
-      conn.query_all(<<-SQL, as: {String, String, String})
-        SELECT tablename, indexname, indexdef
-        FROM pg_indexes
-        WHERE schemaname = 'public'
-          AND tablename NOT IN ('schema_migrations', 'ar_internal_metadata')
-        ORDER BY tablename, indexname
-      SQL
-        .each do |(table, iname, idef)|
-          next if pk[table]? == iname
-          parsed = parse_index_columns(idef)
-          next unless parsed
-          (result[table] ||= [] of IndexDef) <<
-            IndexDef.new(iname, parsed[0], idef.starts_with?("CREATE UNIQUE INDEX"), parsed[1])
-        end
-      result
-    end
-
+    # Index inventory for SQLite (skips the implicit PK index; unique-
+    # constraint-backed indexes ARE included, matching the PG dump path).
     def self.sqlite_indexes : Hash(String, Array(IndexDef))
       conn = Base.connection
       result = {} of String => Array(IndexDef)
@@ -301,9 +378,9 @@ module ActiveRecord
       result
     end
 
-    # SQLite introspection: sqlite_master + PRAGMA table_info, with declared
-    # types normalized to the PostgreSQL udt names the codegen understands
-    # (crystal_type/rails_type in codegen_runner.cr stay untouched).
+    # SQLite introspection: sqlite_master + PRAGMA table_info. Declared types
+    # normalize to the PostgreSQL udt vocabulary (sqlite_udt) so column_line/
+    # dsl_type stay shared with the PostgreSQL path.
     # FTS5 shadow tables (<vt>_data/_idx/_content/_docsize/_config) are
     # skipped by excluding every table shadowing a virtual table.
     def self.sqlite_table_names : Array(String)
@@ -318,29 +395,7 @@ module ActiveRecord
         .reject { |name| shadows.call(name) }
     end
 
-    def self.sqlite_rows : Array({String, String, String, String, String?})
-      conn = Base.connection
-      rows = [] of {String, String, String, String, String?}
-      sqlite_table_names.each do |table|
-        conn.query("PRAGMA table_info(#{quote_ident_sqlite(table)})") do |rs|
-          rs.each do
-            rs.read(Int32)                                  # cid
-            name = rs.read(String)
-            declared = rs.read(String)
-            notnull = rs.read(Int64)
-            default = rs.read(String?)
-            pk = rs.read(Int64)
-            # INTEGER PRIMARY KEY reports notnull=0 while being NOT NULL;
-            # any pk flag (composite pks are 1..n) means NO NULLs.
-            rows << {table, name, sqlite_udt(declared),
-                     (notnull == 1_i64 || pk > 0) ? "NO" : "YES", default}
-          end
-        end
-      end
-      rows
-    end
-
-    # SQLite column affinity → PostgreSQL udt name (codegen's vocabulary).
+    # SQLite column affinity → PostgreSQL udt name (dsl_type's vocabulary).
     def self.sqlite_udt(declared : String) : String
       d = declared.downcase
       return "varchar" if d.empty? # typeless column → string
@@ -365,24 +420,16 @@ module ActiveRecord
       "'#{value.gsub("'", "''")}'"
     end
 
-    def self.postgres_rows : Array({String, String, String, String, String?})
-      Base.connection.query_all(<<-SQL, as: {String, String, String, String, String?})
-        SELECT c.table_name, c.column_name, c.udt_name, c.is_nullable, c.column_default
-        FROM information_schema.columns c
-        JOIN information_schema.tables t
-          ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-        WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
-        ORDER BY c.table_name, c.ordinal_position
-      SQL
-    end
-
     # --- emit helpers -----------------------------------------------------------
 
+    # dsl_default: the SQLite path pre-converts PRAGMA defaults into final
+    # DSL literals (sqlite_default_literal); the PostgreSQL path passes raw
+    # column_default values through default_literal here.
     def self.column_line(name : String, udt : String, nullable : Bool, default : String?,
                           len : String, nprec : String, nscale : String,
-                          dprec : String) : String
+                          dprec : String, dsl_default : Bool = false) : String
       type, limit, precision, scale = dsl_type(udt, len, nprec, nscale, dprec)
-      lit = default_literal(udt, default)
+      lit = dsl_default ? default : default_literal(udt, default)
       parts = [] of String
       parts << "limit: #{limit}" if limit
       parts << "precision: #{precision}" if precision

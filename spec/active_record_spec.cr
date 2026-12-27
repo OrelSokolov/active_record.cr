@@ -1,7 +1,7 @@
 require "spec"
 require "../src/active_record_cr"
 
-# --- models (compile-time codegen from db/schema.yml) ---
+# --- models (compile-time codegen from db/schema.cr) ---
 
 class Post < ActiveRecord::Base
 end
@@ -33,7 +33,7 @@ describe "ActiveRecord read API (fixtures)" do
     end
   end
 
-  describe "codegen (schema.yml → attributes)" do
+  describe "codegen (schema.cr → attributes)" do
     it "generates table_name" do
       Post.table_name.should eq("posts")
       Comment.table_name.should eq("comments")

@@ -2,7 +2,7 @@
 #
 # Codegen: every model subclass is registered via `macro inherited`;
 # a top-level `macro finished` reopens it at end of program and splices
-# attribute methods generated from db/schema.yml via `{{ run(...) }}`
+# attribute methods generated from db/schema.cr via `{{ run(...) }}`
 # (see codegen_runner.cr).
 
 module ActiveRecord
@@ -754,7 +754,7 @@ module ActiveRecord
       id.hash(hasher)
     end
 
-    # Attribute codegen from schema.yml (called with string column names
+    # Attribute codegen from db/schema.cr (called with string column names
     # so PostgreSQL keywords like `until` stay 1:1 — def names are built
     # at the AST level and never re-parsed).
     # cols: [["name", "CrystalType", is_bool?, kw_ok?, default_lit], ...]
@@ -1121,7 +1121,7 @@ module ActiveRecord
         defaults = {} of String => ActiveRecord::Value
         {% for c in cols %}
           {% unless c[4] == "nil" %}
-            defaults[{{c[0]}}] = {{c[4].id}}.as(ActiveRecord::Value)
+            defaults[{{c[0]}}] = {{c[4]}}.as(ActiveRecord::Value)
           {% end %}
         {% end %}
         defaults

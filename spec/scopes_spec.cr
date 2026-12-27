@@ -4,7 +4,7 @@
 #
 # Runs as its own compilation with the scopes fixture schema pinned:
 #
-#   CRAILS_SCHEMA=spec/fixtures/scopes_schema.yml \
+#   CRAILS_SCHEMA=spec/fixtures/scopes_schema.cr \
 #     crystal spec spec/scopes_spec.cr
 {% if env("CRAILS_SCHEMA") %}
 require "spec"

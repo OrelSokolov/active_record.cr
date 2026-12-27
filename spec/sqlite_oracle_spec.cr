@@ -3,12 +3,12 @@
 # cross-checked against the sqlite3 CLI as the independent oracle
 # (AGENTS.md: synthetic cases + the original's own tooling).
 #
-# Models here compile-time-codegen from spec/fixtures/sqlite_schema.yml,
+# Models here compile-time-codegen from spec/fixtures/sqlite_schema.cr,
 # so this suite runs as its own compilation with that schema pinned
-# (the PG suites compile against db/schema.yml — one CRAILS_SCHEMA per
+# (the PG suites compile against db/schema.cr — one CRAILS_SCHEMA per
 # compile). Without CRAILS_SCHEMA this file compiles empty:
 #
-#   CRAILS_SCHEMA=spec/fixtures/sqlite_schema.yml \
+#   CRAILS_SCHEMA=spec/fixtures/sqlite_schema.cr \
 #     crystal spec spec/sqlite_oracle_spec.cr
 {% if env("CRAILS_SCHEMA") %}
 require "spec"
@@ -20,7 +20,7 @@ DB_PATH = File.join(Dir.tempdir, "crails_ar_sqlite_spec_#{Process.pid}.sqlite3")
 
 # --- models (compile-time codegen via the fixture schema, exactly the
 # --- production path; run with
-# --- CRAILS_SCHEMA=spec/fixtures/sqlite_schema.yml) ---
+# --- CRAILS_SCHEMA=spec/fixtures/sqlite_schema.cr) ---
 
 class Room < ActiveRecord::Base
 end
@@ -364,26 +364,24 @@ describe "ActiveRecord SQLite adapter (oracle: sqlite3 CLI)" do
     end
   end
 
-  describe "schema introspection (schema.yml for codegen)" do
-    it "dumps tables with normalized udt types" do
-      path = File.join(Dir.tempdir, "crails_ar_sqlite_schema_#{Process.pid}.yml")
+  describe "schema dump (db/schema.cr)" do
+    it "dumps tables as Rails schema.rb syntax from PRAGMA introspection" do
+      path = File.join(Dir.tempdir, "crails_ar_sqlite_schema_#{Process.pid}.cr")
       begin
-        tables = ActiveRecord::SchemaDumper.dump_to_file(path)
+        tables = ActiveRecord::SchemaDumper.dump_cr_to_file(path)
         tables.should eq(2) # rooms + messages (fts shadow tables skipped)
-        yaml = YAML.parse(File.read(path))
-        rooms = yaml["rooms"]["columns"].as_a.map { |c|
-          {c["name"].as_s, c["type"].as_s, c["nullable"].as_s}
-        }
-        rooms.should contain({"name", "text", "NO"})
-        rooms.should contain({"kind", "varchar", "NO"})
-        rooms.should contain({"archived", "bool", "NO"})
-        rooms.should contain({"created_at", "timestamp", "YES"})
-        messages = yaml["messages"]["columns"].as_a.map { |c|
-          {c["name"].as_s, c["type"].as_s}
-        }
-        messages.should contain({"room_id", "int4"})
-        messages.should contain({"body", "text"})
-        messages.should contain({"client_message_id", "varchar"})
+        dump = File.read(path)
+        # a lone INTEGER "id" pk is implicit — not re-emitted (schema.rb
+        # style, like the PG serial id)
+        dump.should contain(%(create_table "rooms", force: :cascade do |t|\n))
+        dump.should contain(%(    t.text "name", null: false\n))
+        dump.should contain(%(    t.string "kind", default: "open", null: false\n))
+        dump.should contain(%(    t.jsonb "settings"\n))
+        dump.should contain(%(    t.boolean "archived", default: false, null: false\n))
+        dump.should contain(%(    t.datetime "created_at"\n))
+        dump.should_not contain(%(t.integer "id"))
+        dump.should contain(%(    t.integer "room_id", null: false\n))
+        dump.should contain(%(    t.string "client_message_id"\n))
       ensure
         FileUtils.rm_f(path)
       end
@@ -395,33 +393,79 @@ describe "ActiveRecord SQLite adapter (oracle: sqlite3 CLI)" do
       conn.exec(%(CREATE UNIQUE INDEX "index_messages_on_client_message_id" ON "messages" ("client_message_id")))
       conn.exec(%(CREATE INDEX "index_messages_on_pinned" ON "messages" ("pinned") WHERE pinned = 1))
 
-      path = File.join(Dir.tempdir, "crails_ar_sqlite_schema_#{Process.pid}.yml")
+      path = File.join(Dir.tempdir, "crails_ar_sqlite_schema_#{Process.pid}.cr")
       begin
-        ActiveRecord::SchemaDumper.dump_to_file(path)
-        yaml = YAML.parse(File.read(path))
+        ActiveRecord::SchemaDumper.dump_cr_to_file(path)
+        dump = File.read(path)
 
-        # CLI oracle: PRAGMA index_list rows (seq|name|unique|origin|partial)
-        # for the dumped names/uniques; origin 'pk' would be an implicit PK
+        # the dumped index set against the CLI oracle: PRAGMA index_list
+        # rows (name, unique flag); origin 'pk' would be an implicit PK
         cli = Oracle.rows("PRAGMA index_list(messages);")
                .map(&.[](1..2)) # name, unique flag
                .to_h
-        dumped = yaml["messages"]["indexes"].as_a.map { |i|
-          {i["name"].as_s, i["unique"].as_bool ? "1" : "0"}
-        }.to_h
+        dumped = {} of String => String
+        dump.each_line do |line|
+          if m = line.match(/^\s{4}t\.index \[[^\]]+\], name: "([^"]+)"(, unique: true)?/)
+            dumped[m[1]] = m[2]? ? "1" : "0"
+          end
+        end
         dumped.should eq(cli)
 
         # partial-index predicate straight from sqlite_master via the CLI
         sql = Oracle.cli(
           %(SELECT sql FROM sqlite_master WHERE name = 'index_messages_on_pinned';))
-        where = yaml["messages"]["indexes"].as_a
-          .find { |i| i["name"].as_s == "index_messages_on_pinned" }
-          .not_nil!["where"].as_s
-        sql.should contain("WHERE #{where}")
+        dump.should contain(%(    t.index ["pinned"], name: "index_messages_on_pinned", where: "pinned = 1"\n))
+        sql.should contain("WHERE pinned = 1")
 
-        # rooms has no indexes → no indexes key at all (schema.rb-style)
-        yaml["rooms"]["indexes"]?.should be_nil
+        # rooms has no indexes → no t.index line inside its block
+        dump.should_not contain(%(t.index ["name"]))
       ensure
         FileUtils.rm_f(path)
+      end
+    end
+
+    it "round-trips: db/schema.cr alone rebuilds the schema (db:schema:load)" do
+      path = File.join(Dir.tempdir, "crails_ar_sqlite_schema_#{Process.pid}.cr")
+      db2 = File.join(Dir.tempdir, "crails_ar_sqlite_rt_#{Process.pid}.sqlite3")
+      # The runner lives in the shard's tmp/ (like db_tasks' tmp/db_runner.cr
+      # in an app): a relative require on the shard's src/ works, an
+      # absolute one does not (crystal resolves it through CRYSTAL_PATH).
+      Dir.mkdir_p(File.expand_path("../tmp", __DIR__))
+      runner = File.expand_path("../tmp/crails_ar_sqlite_rt_#{Process.pid}.cr", __DIR__)
+      begin
+        ActiveRecord::SchemaDumper.dump_cr_to_file(path)
+
+        # the db:schema:load path: a tiny runner requiring the dumped DSL —
+        # here with the shard's own src/ and a second database
+        src = File.read(path)
+          .sub(%(require "active_record_cr"), %(require "../src/active_record_cr"))
+        idx = src.index("ActiveRecord::Schema[8.1].define").not_nil!
+        src = src.insert(idx,
+          %(ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: #{db2.inspect})\n))
+        File.write(runner, src)
+        ok = Process.run("crystal", ["run", runner], output: STDOUT, error: STDERR)
+        ok.success?.should be_true
+
+        # CLI oracle on the rebuilt database
+        tables = `sqlite3 -readonly "#{db2}" "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"`
+          .strip.split('\n')
+        tables.should contain("rooms")
+        tables.should contain("messages")
+        columns = `sqlite3 -readonly "#{db2}" "PRAGMA table_info(rooms);"`
+          .strip.split('\n').map(&.split('|'))
+        # the implicit id comes back even though the DSL omits it
+        columns.map(&.[1]).should contain("id")
+        columns.map(&.[1]).should contain("kind")
+        # NOT NULL / defaults survive the rebuild
+        kind = columns.find { |c| c[1] == "kind" }.not_nil!
+        kind[3].should eq("1") # notnull
+        kind[4].should eq("'open'")
+      ensure
+        FileUtils.rm_f(path)
+        FileUtils.rm_f(db2)
+        FileUtils.rm_f("#{db2}-wal")
+        FileUtils.rm_f("#{db2}-shm")
+        FileUtils.rm_f(runner)
       end
     end
   end

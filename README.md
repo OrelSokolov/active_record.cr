@@ -16,27 +16,31 @@ oracle) and encryption.
 
 ## How it works
 
-1. `bin/ar_schema_dump` dumps the DB schema to `db/schema.yml`
-   (columns/types/nullability) — input for compile-time codegen.
+1. `bin/ar_schema_dump` dumps the DB schema to `db/schema.cr`
+   (Rails schema.rb syntax — PostgreSQL byte-exact against the 8.1.4
+   oracle, the same DSL from PRAGMA introspection on SQLite): the single
+   source of truth, input for compile-time codegen AND the
+   `crails db:schema:load` round-trip.
 2. A model class `< ActiveRecord::Base` registers itself at compile time
    (`macro inherited`); at the end of the program a `{{ run(...) }}`
-   runner reads `db/schema.yml` (env `CRAILS_SCHEMA`) and generates
+   runner reads `db/schema.cr` (env `CRAILS_SCHEMA`) and generates
    attributes, the row mapper, `initialize(**attrs)`,
    `attributes`/`[]`/`inspect`/`reload!`. Ruby's runtime `define_method`
    becomes compile-time code generation — this is the key mechanism of
    the whole port.
-3. PostgreSQL → Crystal type mapping: `int*` → `Int64`, `float8` →
-   `Float64`, `numeric` → `PG::Numeric`, `timestamp*` → `Time`,
-   `json/jsonb` → `JSON::Any`, `bytea` → `Bytes`, arrays → `Array(...)`.
-   Caveat: columns named after Crystal keywords (`until`) get getters/
-   setters but are excluded from `new(**kwargs)`.
+3. Rails schema types → Crystal type mapping: `integer/bigint` → `Int64`,
+   `float` → `Float64`, `decimal` → `PG::Numeric`, `datetime/date` →
+   `Time`, `json/jsonb` → `JSON::Any`, `binary` → `Bytes`. Caveat:
+   PG arrays are not representable in the schema.rb DSL (no model
+   codegen for them); columns named after Crystal keywords (`until`)
+   get getters/setters but are excluded from `new(**kwargs)`.
 
 ## Quick start
 
 ```sh
 shards install
 
-# 1) dump the DB schema to db/schema.yml (needed for codegen)
+# 1) dump the DB schema to db/schema.cr (needed for codegen)
 DATABASE_URL='postgres://root@/data_lake_development?host=/var/run/postgresql' \
   bin/ar_schema_dump
 
@@ -51,7 +55,7 @@ crystal run examples/datalake_read.cr
 | Feature | Original (activerecord) | Port (active_record.cr) | Status |
 |---|---|---|---|
 | `establish_connection` (URL / config / database.yml subset), `DATABASE_URL`, unix sockets, `schema_search_path`, connection pool (`pool:` Rails semantics, default 5) | ✅ | Same | ✅ |
-| Attribute codegen `name / name= / name? / name_was / name_changed?` | ✅ | `{{ run }}` from schema.yml | ✅ |
+| Attribute codegen `name / name= / name? / name_was / name_changed?` | ✅ | `{{ run }}` from db/schema.cr | ✅ |
 | Nil-free access to attributes (`msg.id`, `msg.room_id` — Ruby never nil-checks these) | not needed (dynamic typing) | Bang getters `msg.id!`, `msg.room_id!` raise with a `Model#attr is nil` message instead of returning nil (see Deviations) | 🔶 |
 | `table_name=`, `primary_key=` | ✅ | Custom PK lives in `@id` (`w.uid` → `w.id`) | 🔶 |
 | `attribute :x, default:` | ✅ | Applies to new records only (NULL from DB stays nil, oracle-verified); type argument accepted but ignored (types come from the schema) | 🔶 |
@@ -141,7 +145,7 @@ crystal run examples/datalake_read.cr
 | Feature | Original | Port | Status |
 |---|---|---|---|
 | `create_table` (all types, `timestamps, references, index`), `id: false`, column ops, `add_index (unique:, name:, where:)`, `add_reference`, FKs, `execute`, reversible `change` / up-down, `change_table`, `create_join_table`, check constraints, `reversible` blocks | ✅ | Same; partial indexes oracle-verified via dumps | ✅ |
-| `crails db:migrate / rollback / schema:dump / schema:load` | ✅ | Dumps `db/schema.cr` (primary) + `db/schema.yml` (codegen input; columns + `indexes` with `name/columns/unique/where`, implicit PK skipped); schema:load recompiles a runner (~1 s, deliberate deviation from instant `ruby db/schema.rb`) | 🔶 |
+| `crails db:migrate / rollback / schema:dump / schema:load` | ✅ | Dumps `db/schema.cr` (single source of truth: codegen input + schema:load round-trip; PG — byte-exact oracle dump, SQLite — the same DSL from PRAGMA introspection; implicit PK skipped); schema:load recompiles a runner (~1 s, deliberate deviation from instant `ruby db/schema.rb`) — works on SQLite too | 🔶 |
 | `db/schema.cr` ↔ `schema.rb` | ✅ | Byte-identical syntax to 8.1.4 (`ActiveRecord::Schema[8.1].define`, `force: :cascade`, `t.index`, `t.check_constraint`, `enable_extension`, `add_foreign_key`); differences: `require "active_record_cr"` header, typed empty literals (`[] of Int64`); expression defaults (`now()`) are not dumped | 🔶 |
 
 ### Enums, stores, STI, misc

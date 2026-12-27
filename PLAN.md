@@ -55,8 +55,9 @@ unencrypted-raise).
 ## Ключевой механизм
 
 Rails генерит методы атрибутов в рантайме (`define_method`). Crystal-эквивалент
-— compile-time кодоген `{{ run("codegen/from_schema.cr", table) }}` из
-`db/schema.yml`.
+— compile-time кодоген `{{ run("codegen_runner.cr", table) }}` из
+`db/schema.cr` (Rails schema.rb-синтаксис — единственный источник правды:
+и round-trip `db:schema:load`, и вход кодогена моделей).
 
 Универсальные Crystal-ограничения (влияют на строки с ❌):
 
@@ -92,7 +93,7 @@ Rails генерит методы атрибутов в рантайме (`defin
 | API (Rails) | Статус | Примечание |
 |---|---|---|
 | `establish_connection` (URL / config / database.yml) | ✅ | unix-сокеты, `schema_search_path`, пул |
-| Кодоген атрибутов `name / name= / name? / name_was / name_changed?` | ✅ | `{{ run }}` из schema.yml (fallback-формат дампа; primary — db/schema.cr, но кодоген читает YAML) |
+| Кодоген атрибутов `name / name= / name? / name_was / name_changed?` | ✅ | `{{ run }}` из db/schema.cr (единственный источник правды: и кодоген, и schema:load round-trip) |
 | `table_name=`, `primary_key=` | ✅ | `set_table_name` / `set_primary_key`; кастомный pk живёт в `@id` (`w.uid` → `w.id`) |
 | `attribute :x, default:` | ✅ | `attribute :nickname, default: "anon"`; применяется только к NEW-записям (NULL из БД остаётся nil — oracle-проверено); type-аргумент принимается, но игнорируется (типы из схемы) |
 | Рантайм-методы после смены схемы БЕЗ рекомпиляции | ❌ | эквивалент: `crails watch` = rebuild |
@@ -194,8 +195,8 @@ Rails генерит методы атрибутов в рантайме (`defin
 | `create_join_table` | ✅ | сортированная пара, singular-колонки, без PK, БЕЗ индекса (1:1 с 8.1.4) |
 | `add_check_constraint` / `remove_check_constraint` | ✅ | входит в дамп как `t.check_constraint "expr", name:` (oracle-сверено) |
 | `reversible`-блоки | ✅ | `dir.up { ... } / dir.down { ... }`; down-блок пишется в recorder как обратная операция |
-| `crails db:migrate / rollback / schema:dump` | ✅ | дампит `db/schema.cr` (primary) + `db/schema.yml` (fallback: вход кодогена моделей) |
-| `db/schema.yml` с индексами | ✅ | ключ `indexes` на таблицу (`name/columns/unique/where`; PG — `pg_indexes` c пропуском implicit PK, SQLite — `PRAGMA index_list` + `pragma_index_info` + `sqlite_master` для partial-предиката; where — в форме оракула schema.rb, с внешними скобками); кодеген атрибутов ключ игнорирует (фикстура sqlite_schema.yml с `indexes` компилируется), потребители — админка (CRUD из schema.yml, ECOSYSTEM); оракул `spec/schema_yml_spec.cr` — сверка с pg_indexes + round-trip (drop всех не-PK индексов → CREATE из YAML → повторный дамп идентичен), SQLite — `spec/sqlite_oracle_spec.cr` против sqlite3 CLI (2026-10-14) |
+| `crails db:migrate / rollback / schema:dump` | ✅ | дампит `db/schema.cr` (единственный формат: round-trip `schema:load` + вход кодогена моделей) |
+| SQLite-дамп `db/schema.cr` | ✅ | тот же Rails schema.rb-синтаксис из PRAGMA-интроспекции (`PRAGMA table_info` + `sqlite_udt`-нормализация типов → общий `column_line`/`dsl_type` с PG; `pragma_index_list`/`pragma_index_info`/`sqlite_master` для t.index с unique/where; `PRAGMA foreign_key_list` для add_foreign_key — только одиночные FK на «id» с дефолтными действиями; CHECK-констрейнты не интроспектируются — отклонение); implicit id (INTEGER PRIMARY KEY) не реэмитится, как serial id в PG; FTS5-тени пропускаются; оракул `spec/sqlite_oracle_spec.cr` против sqlite3 CLI + round-trip через `Schema.define` (путь `db:schema:load`), 2026-12-27 |
 | `db/schema.cr` — аналог Rails `schema.rb` | ✅ | синтаксис 1:1 с 8.1.4 (oracle/schema.rb → oracle/schema_expected.cr, байт-в-байт): `ActiveRecord::Schema[8.1].define(version:)`, `create_table ... force: :cascade`, `t.index/t.check_constraint`, `enable_extension`, `add_foreign_key`; отличия от Ruby: `require "active_record_cr"` в шапке, `default: [] of Int64` (типизированный пустой литерал); expression-дефолты (`now()`) в дамп не попадают |
 | `crails db:schema:load` | ✅ | пересоздаёт БД из `db/schema.cr` через `crystal run`-раннер (компиляция ~сек, осознанное отклонение от мгновенного `ruby db/schema.rb`); `assume_migrated_upto` проставляет версии в `schema_migrations` |
 

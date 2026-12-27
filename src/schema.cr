@@ -14,7 +14,10 @@ module ActiveRecord
       self
     end
 
-    def self.define(version : Int64, &block) : Nil
+    # Int32 is accepted alongside Int64: a database without schema_migrations
+    # (fresh SQLite seed) dumps `version: 0`, an Int32 literal in Crystal.
+    def self.define(version : Int64 | Int32, &block) : Nil
+      version = version.to_i64
       migration = Migration.new(version)
       with migration yield # block body resolves against the migration (DSL)
       assume_migrated_upto(version)

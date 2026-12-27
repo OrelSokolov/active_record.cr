@@ -5,7 +5,7 @@
 #
 # Runs as its own compilation with the fixture schema pinned:
 #
-#   CRAILS_SCHEMA=spec/fixtures/callbacks_enum_schema.yml \
+#   CRAILS_SCHEMA=spec/fixtures/callbacks_enum_schema.cr \
 #     crystal spec spec/callbacks_enum_spec.cr
 {% if env("CRAILS_SCHEMA") %}
 require "spec"

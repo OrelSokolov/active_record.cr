@@ -30,7 +30,7 @@ ActiveRecord::Encryption.configure(
   key_derivation_salt: KEY_DERIVATION_SALT,
 )
 
-# --- модели (codegen по db/schema.yml; таблицу создаёт before_all) ----
+# --- модели (codegen по db/schema.cr; таблицу создаёт before_all) ----
 
 class SecretNote < ActiveRecord::Base
   encrypts :title

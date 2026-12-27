@@ -5,7 +5,7 @@
 
 require "../src/active_record_cr"
 
-# Models generated from db/schema.yml at compile time.
+# Models generated from db/schema.cr at compile time.
 class Player < ActiveRecord::Base
 end
 
