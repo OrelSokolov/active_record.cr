@@ -118,7 +118,10 @@ jobs:
       # No preinstalled server; initdb runs as the `runner` user (superuser
       # with trust auth), datadir in RUNNER_TEMP. postgresql@16 is keg-only:
       # its bin (psql for the seed step) goes onto PATH. sqlite3 CLI and
-      # the SDK's libsqlite3 are already part of the image.
+      # the SDK's libsqlite3 are already part of the image — but the
+      # homebrew sqlite3 binary is built WITHOUT the fts5 module while the
+      # SDK library has it, which breaks the sqlite oracle's FTS5 parity
+      # check: prefer Apple's /usr/bin/sqlite3 (fts5-capable) when present.
       - name: "macOS: start PostgreSQL"
         if: runner.os == 'macOS'
         run: |
@@ -130,6 +133,14 @@ jobs:
             "$PGBIN/createdb" "$db"
           done
           echo "$PGBIN" >> "$GITHUB_PATH"
+          if echo "CREATE VIRTUAL TABLE probe USING fts5(b);" | /usr/bin/sqlite3 :memory: >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/sqlite3-fts5"
+            ln -sf /usr/bin/sqlite3 "$RUNNER_TEMP/sqlite3-fts5/sqlite3"
+            echo "$RUNNER_TEMP/sqlite3-fts5" >> "$GITHUB_PATH"
+            echo "preferring /usr/bin/sqlite3 (fts5) over the homebrew build"
+          else
+            echo "::error::no fts5-capable sqlite3 CLI on PATH — the FTS5 oracle spec will fail"
+          fi
 
       # --- Windows -------------------------------------------------------
       # choco installs PostgreSQL 16 with the service auto-started (user
@@ -153,15 +164,19 @@ jobs:
             & "$pg\createdb" -U postgres -h localhost $db
             if ($LASTEXITCODE -ne 0) { throw "createdb $db failed" }
           }
-      - name: "Windows: vcpkg sqlite3 (import lib, dll, CLI)"
+      - name: "Windows: sqlite3 (import lib + dll via vcpkg, CLI via choco)"
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          vcpkg install "sqlite3[tool]:x64-windows"
+          vcpkg install sqlite3:x64-windows
           $root = Split-Path -Parent (Get-Command vcpkg.exe).Source
           "LIB=$root\installed\x64-windows\lib" >> $env:GITHUB_ENV
-          "$root\installed\x64-windows\bin" >> $env:GITHUB_PATH
-          "$root\installed\x64-windows\tools\sqlite3" >> $env:GITHUB_PATH
+          "$root\installed\x64-windows\bin" >> $env:GITHUB_PATH   # sqlite3.dll for the run
+          # The sqlite oracle specs shell out to the sqlite3 CLI (backticks
+          # + Process.new); the upstream choco build has fts5, vcpkg's
+          # default port does not ship the CLI at all.
+          choco install sqlite -y --no-progress
+          sqlite3 --version
 
       - name: Install shards
         shell: bash
@@ -204,9 +219,13 @@ jobs:
               crystal run src/schema_load_cli.cr -- "$PG_PREFIX/$db"
             done
             echo "=== seed ==="
-            psql "$PG_PREFIX/crails_ar_test" -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql
+            # options BEFORE the connection URI: the getopt on Windows does
+            # not permute arguments, so anything after the (non-option) URI
+            # would be silently ignored — "extra command-line argument"
+            # warnings, empty fixtures database.
+            psql -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql "$PG_PREFIX/crails_ar_test"
             echo "=== probe: posts count in crails_ar_test ==="
-            psql "$PG_PREFIX/crails_ar_test" -tc "select count(*) from posts"
+            psql -tAc "select count(*) from posts" "$PG_PREFIX/crails_ar_test"
           } 2>&1 | tee load_debug.log
           seeded=$(tail -n 1 load_debug.log | tr -d ' \n')
           [ "$seeded" = "5" ] || echo "::error::crails_ar_test posts after seed: '$seeded' (want 5)"
@@ -259,7 +278,7 @@ jobs:
             echo "::error::sqlite-cli FTS5: NO — $(echo 'CREATE VIRTUAL TABLE probe USING fts5(b);' | sqlite3 :memory: 2>&1 | head -n 1)"
           fi
           grep -B3 "got:" spec_ci.log fixture_*.log 2>/dev/null | head -n 12 | sed 's/^/::error::/' || true
-          psql "$PG_PREFIX/crails_ar_test" -tc "select version()" 2>/dev/null | sed 's/^/::error::pg /' || true
+          psql -tAc "select version()" "$PG_PREFIX/crails_ar_test" 2>/dev/null | sed 's/^/::error::pg /' || true
           for log in spec_ci.log fixture_sqlite_oracle.log shards_ci.log; do
             [ -f "$log" ] || continue
             tail -n 2 "$log" | sed 's/^/::error::/'

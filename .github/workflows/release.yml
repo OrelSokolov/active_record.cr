@@ -46,7 +46,7 @@ jobs:
       - name: Create databases
         run: |
           for db in crails_ar_test crails_ar_oracle crails_ar_mig crails_ar_schema data_lake_development; do
-            psql "$PG_PREFIX/postgres" -c "CREATE DATABASE $db"
+            psql -c "CREATE DATABASE $db" "$PG_PREFIX/postgres"
           done
       - name: Install shards
         run: |
@@ -59,7 +59,7 @@ jobs:
           crystal run src/schema_load_cli.cr -- "$PG_PREFIX/crails_ar_test"
           crystal run src/schema_load_cli.cr -- "$PG_PREFIX/crails_ar_oracle"
           crystal run src/schema_load_cli.cr -- "$PG_PREFIX/data_lake_development"
-          psql "$PG_PREFIX/crails_ar_test" -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql
+          psql -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql "$PG_PREFIX/crails_ar_test"
       - name: Run spec suite
         run: |
           set -e
