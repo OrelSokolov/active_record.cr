@@ -21,8 +21,14 @@ describe "ActiveRecord SQLite immediate transactions" do
     FileUtils.rm_f("#{DB_PATH}-shm")
     # Raw URL без pragma-параметров (как DATABASE_URL в проде) —
     # Rails 8 дефолты должен применить адаптер, а не URL.
+    # NB: одно-двоеточная форма — без authority: на Windows Dir.tempdir
+    # это C:\Users\..., и в форме "sqlite3://" URI.parse читает "C:"
+    # как host:port ("Invalid URI: bad port" — краш CI на windows runner).
+    # В форме "sqlite3:path" путь живёт в path-слоте, hostname+path
+    # конкатенация sqlite3-драйвера даёт тот же filename (POSIX-поведение
+    # не меняется: /abs/path и так шёл в path).
     ActiveRecord::Base.establish_connection(
-      "sqlite3://#{DB_PATH}?max_pool_size=1")
+      "sqlite3:#{DB_PATH}?max_pool_size=1")
     ActiveRecord::Base.connection.exec(<<-SQL)
       CREATE TABLE rooms (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,7 +68,7 @@ describe "ActiveRecord SQLite immediate transactions" do
 
     # Дождаться захвата write-lock'а держателем: сырой пробник с
     # busy_timeout=0 мгновенно ловит "database is locked".
-    probe = DB.open("sqlite3://#{DB_PATH}?busy_timeout=0")
+    probe = DB.open("sqlite3:#{DB_PATH}?busy_timeout=0")
     200.times do
       begin
         probe.exec("BEGIN IMMEDIATE")
@@ -82,7 +88,7 @@ describe "ActiveRecord SQLite immediate transactions" do
   it "begins the outermost transaction IMMEDIATE (write-lock at BEGIN)" do
     conn = ActiveRecord::Base.connection
     conn.exec("PRAGMA busy_timeout=0")
-    locker = DB.open("sqlite3://#{DB_PATH}?busy_timeout=0")
+    locker = DB.open("sqlite3:#{DB_PATH}?busy_timeout=0")
     begin
       locker.exec("BEGIN IMMEDIATE") # держим write-lock
       # Deferred BEGIN без записей в блоке прошёл бы молча — IMMEDIATE

@@ -137,7 +137,7 @@ describe "ActiveRecord SQLite adapter (oracle: sqlite3 CLI)" do
       # Wait until the holder owns the write lock: a raw probe connection
       # with busy_timeout=0 fails BEGIN IMMEDIATE instantly while the
       # lock is taken.
-      probe = DB.open("sqlite3://#{DB_PATH}?busy_timeout=0")
+      probe = DB.open("sqlite3:#{DB_PATH}?busy_timeout=0")
       200.times do
         begin
           probe.exec("BEGIN IMMEDIATE")
