@@ -207,6 +207,14 @@ module ActiveRecord
       count
     end
 
+    # Compatibility with the crails CLI: its db:migrate runner template calls
+    # SchemaDumper.dump_to_file("db/schema.yml"), which doesn't exist in the
+    # shard — the runner would die on the dump step after applying
+    # migrations. Alias to the DSL dump; the codegen has no real yml format.
+    def self.dump_to_file(path : String = "db/schema.yml") : Int32
+      dump_cr_to_file(path)
+    end
+
     # --- SQLite: the same DSL from PRAGMA introspection -----------------------
     #
     # Fidelity notes vs the PostgreSQL dump: SQLite has no extension registry
