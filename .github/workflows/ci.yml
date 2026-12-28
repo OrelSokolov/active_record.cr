@@ -168,7 +168,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          vcpkg install sqlite3:x64-windows
+          # [fts5]: the fixture-schema specs compile sqlite_oracle_spec
+          # (CRAILS_SCHEMA) and its before_all CREATEs an fts5 virtual
+          # table through the Crystal-linked dll — vcpkg's default port
+          # builds without FTS5 and the spec aborts at boot ("no such
+          # module: fts5"); the CLI probe below stays choco's (vcpkg's
+          # port ships no CLI).
+          vcpkg install "sqlite3[fts5]:x64-windows"
           $root = Split-Path -Parent (Get-Command vcpkg.exe).Source
           "LIB=$root\installed\x64-windows\lib" >> $env:GITHUB_ENV
           "$root\installed\x64-windows\bin" >> $env:GITHUB_PATH   # sqlite3.dll for the run
