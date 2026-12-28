@@ -1,5 +1,5 @@
 name: active_record_cr
-version: 0.2.0
+version: 0.2.1
 crystal: ">= 1.21.0"
 dependencies:
   attr_reader_cr:
@@ -18,3 +18,5 @@ dependencies:
 targets:
   ar_schema_dump:
     main: src/schema_dump_cli.cr
+  ar_schema_load:
+    main: src/schema_load_cli.cr

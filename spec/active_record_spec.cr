@@ -225,7 +225,7 @@ describe "ActiveRecord on the datalake (read-only)" do
     Player.__column_names.first.should eq("id")
     Player.__column_names.should contain("coach_external_ids")
     player = Player.new(external_id: "ext-1", first_name: "A", last_name: "B")
-    player.gender.should be_nil
+    player.gender.should eq("male") # string schema default applied (activerecord semantics, 0.2.0)
     player.coach_external_ids.should eq([] of Int64) # schema default applied (activerecord semantics)
     player.inspect.should start_with("#<Player id: nil, external_id: \"ext-1\"")
   end

@@ -241,7 +241,7 @@ ActiveRecord::Schema[8.1].define(version: 0) do
     t.datetime "updated_at", null: false
   end
 
-  create_table "widgets", force: :cascade do |t|
+  create_table "widgets", primary_key: "uid", force: :cascade do |t|
     t.string "name"
     t.integer "stock", default: 3
   end

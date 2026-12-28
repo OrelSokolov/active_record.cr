@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  # A source shard: verify the full suite on Linux, then attach the source
+  # archive to a GitHub Release (the tag itself is what `shards` resolves).
+  release:
+    name: Verify & publish ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PG_PREFIX: postgres://postgres:postgres@127.0.0.1:5432
+      AR_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/crails_ar_test
+      AR_ORACLE_URL: postgres://postgres:postgres@127.0.0.1:5432/crails_ar_oracle
+      AR_MIGRATIONS_URL: postgres://postgres:postgres@127.0.0.1:5432/crails_ar_mig
+      AR_SCHEMA_URL: postgres://postgres:postgres@127.0.0.1:5432/crails_ar_schema
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/data_lake_development
+    steps:
+      - uses: actions/checkout@v7
+      - uses: crystal-lang/install-crystal@v1
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Install activerecord 8.1.4 (encryption reverse oracle)
+        run: gem install activerecord -v 8.1.4 --no-document
+      - name: Install sqlite3
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev sqlite3
+      - name: Create databases
+        run: |
+          for db in crails_ar_test crails_ar_oracle crails_ar_mig crails_ar_schema data_lake_development; do
+            psql "$PG_PREFIX/postgres" -c "CREATE DATABASE $db"
+          done
+      - name: Install shards
+        run: |
+          set -e
+          rm -f shard.lock
+          shards install
+      - name: Load db/schema.cr and seed fixtures
+        run: |
+          set -e
+          crystal run src/schema_load_cli.cr "$PG_PREFIX/crails_ar_test"
+          crystal run src/schema_load_cli.cr "$PG_PREFIX/crails_ar_oracle"
+          crystal run src/schema_load_cli.cr "$PG_PREFIX/data_lake_development"
+          psql "$PG_PREFIX/crails_ar_test" -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql
+      - name: Run spec suite
+        run: |
+          set -e
+          crystal spec
+          CRAILS_SCHEMA=spec/fixtures/sqlite_schema.cr crystal spec spec/sqlite_oracle_spec.cr
+          CRAILS_SCHEMA=spec/fixtures/callbacks_enum_schema.cr crystal spec spec/callbacks_enum_spec.cr
+          CRAILS_SCHEMA=spec/fixtures/scopes_schema.cr crystal spec spec/scopes_spec.cr
+      - name: Package source archive
+        run: git archive --format=tar.gz -o "active_record_cr-${{ github.ref_name }}.tar.gz" HEAD
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: active_record_cr-*.tar.gz
+          generate_release_notes: true

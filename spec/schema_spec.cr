@@ -8,7 +8,8 @@ require "spec"
 require "../src/active_record_cr"
 require "./support/migration_set"
 
-SCHEMA_DB_URL = "postgres://root@/crails_ar_schema?host=/var/run/postgresql"
+SCHEMA_DB_URL = ENV["AR_SCHEMA_URL"]? ||
+                "postgres://root@/crails_ar_schema?host=/var/run/postgresql"
 
 def reset_schema_db(conn)
   conn.query_all(%(SELECT tablename FROM pg_tables WHERE schemaname = 'public'),

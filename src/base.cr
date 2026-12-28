@@ -991,8 +991,10 @@ module ActiveRecord
                 {% if enc_read || enum_read %}
                   record.__assign_raw_{{c[0].id}}(rs.read({{c[1].id}}?))
                 {% elsif c[1] == "JSON::Any" %}
-                  # json/jsonb columns: pg decodes to JSON::Any natively,
-                  # SQLite returns TEXT — normalize both (a NULL stays nil).
+                  # json/jsonb columns: pg's raw value is a JSON::PullParser
+                  # (JSON::Any comes only from the driver's JSON::Any-specific
+                  # read overload, which a union read bypasses), SQLite returns
+                  # TEXT — normalize both (a NULL stays nil).
                   # has_json columns load raw — their plain setter is the
                   # schema-casting writer.
                   {% json_read = false %}
@@ -1000,11 +1002,23 @@ module ActiveRecord
                     {% if s[0] == @type.name.stringify && s[1] == c[0] %}{% json_read = true %}{% end %}
                   {% end %}
                   {% if json_read %}
-                    record.__assign_raw_{{c[0].id}}(rs.read(String | JSON::Any | Nil)
-                      .try { |v| v.as?(JSON::Any) || JSON::Any.from_json(v.to_s) })
+                    record.__assign_raw_{{c[0].id}}(rs.read(String | JSON::Any | JSON::PullParser | Nil)
+                      .try do |v|
+                        case v
+                        when JSON::Any then v
+                        when JSON::PullParser then JSON::Any.new(v)
+                        else JSON::Any.from_json(v.to_s)
+                        end
+                      end)
                   {% else %}
-                    record.{{c[0].id}} = rs.read(String | JSON::Any | Nil)
-                      .try { |v| v.as?(JSON::Any) || JSON::Any.from_json(v.to_s) }
+                    record.{{c[0].id}} = rs.read(String | JSON::Any | JSON::PullParser | Nil)
+                      .try do |v|
+                        case v
+                        when JSON::Any then v
+                        when JSON::PullParser then JSON::Any.new(v)
+                        else JSON::Any.from_json(v.to_s)
+                        end
+                      end
                   {% end %}
                 {% else %}
                   record.{{c[0].id}} = rs.read({{c[1].id}}?)

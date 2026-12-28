@@ -86,10 +86,12 @@ def parse_expected(path : String) : Hash(String, Array(String))
   sections
 end
 
+MIGRATIONS_URL = ENV["AR_MIGRATIONS_URL"]? ||
+                 "postgres://root@/crails_ar_mig?host=/var/run/postgresql"
+
 describe "ActiveRecord migrations oracle (expected.yml from activerecord 8.1.4)" do
   it "reproduces BASE/UP/STEP1/DOWN schema dumps" do
-    ActiveRecord::Base.establish_connection(
-      "postgres://root@/crails_ar_mig?host=/var/run/postgresql")
+    ActiveRecord::Base.establish_connection(MIGRATIONS_URL)
     conn = ActiveRecord::Base.connection
 
     # reset: drop everything (schema_migrations included), like the oracle

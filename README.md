@@ -1,4 +1,4 @@
-# active_record.cr
+# active_record.cr [![CI](https://github.com/OrelSokolov/active_record.cr/actions/workflows/ci.yml/badge.svg)](https://github.com/OrelSokolov/active_record.cr/actions/workflows/ci.yml)
 
 A Crystal port of Rails **ActiveRecord 8.1.4** for PostgreSQL — models,
 Relation querying, validations, callbacks, associations, transactions,
@@ -207,11 +207,33 @@ crystal run examples/datalake_read.cr
 ## Testing
 
 ```sh
-# fixture DB crails_ar_test + datalake read-only
+# Five databases: fixtures + oracle + migrations + schema + datalake
 psql -h /var/run/postgresql -U root -d postgres -c 'create database crails_ar_test owner root'
+for db in crails_ar_oracle crails_ar_mig crails_ar_schema data_lake_development; do
+  psql -h /var/run/postgresql -U root -d postgres -c "create database $db owner root"
+done
+
+# db/schema.cr is the single source of truth: load it into the fixtures,
+# oracle and datalake databases (the crails db:schema:load path), then seed
+bin/ar_schema_load 'postgres://root@/crails_ar_test?host=/var/run/postgresql'
+bin/ar_schema_load 'postgres://root@/crails_ar_oracle?host=/var/run/postgresql'
+bin/ar_schema_load 'postgres://root@/data_lake_development?host=/var/run/postgresql'
 psql -h /var/run/postgresql -U root -d crails_ar_test -f spec/fixtures/seed.sql
+
 crystal spec
+# SQLite suites: one CRAILS_SCHEMA per compilation
+CRAILS_SCHEMA=spec/fixtures/sqlite_schema.cr crystal spec spec/sqlite_oracle_spec.cr
+CRAILS_SCHEMA=spec/fixtures/callbacks_enum_schema.cr crystal spec spec/callbacks_enum_spec.cr
+CRAILS_SCHEMA=spec/fixtures/scopes_schema.cr crystal spec spec/scopes_spec.cr
 ```
+
+Connection URLs are env-overridable (TCP instead of the unix-socket
+defaults, like CI does on Windows/macOS): `AR_TEST_URL`,
+`AR_ORACLE_URL`, `AR_MIGRATIONS_URL`, `AR_SCHEMA_URL`, `DATABASE_URL`.
+The encryption reverse check shells out to `ruby
+oracle/verify_encryption.rb` — needs the `activerecord` gem
+(`gem install activerecord -v 8.1.4`); the sqlite oracle specs need the
+`sqlite3` CLI on PATH.
 
 Oracle-first development: `oracle/cases.rb` + `oracle/migrations.rb` /
 `oracle/schema.rb` are recorded against real activerecord 8.1.4;

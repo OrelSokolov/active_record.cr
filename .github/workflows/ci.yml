@@ -1,0 +1,236 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Library "build": type-check the shard, both CLI targets and every spec
+  # file for each desktop target. --no-codegen needs no cross toolchain,
+  # only the target-specific stdlib bindings (flags like :windows /
+  # :darwin). The three fixture-schema specs compile against their pinned
+  # CRAILS_SCHEMA (without it they compile empty); the rest compile
+  # against the tracked db/schema.cr — no database is touched at compile
+  # time, the {{ run }} codegen only reads the schema file.
+  compile:
+    name: Compile ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-linux-gnu
+          - aarch64-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: crystal-lang/install-crystal@v1
+      - run: shards install
+      - name: Type-check shard, CLIs and specs
+        run: |
+          set -e
+          crystal build --no-codegen --target "${{ matrix.target }}" src/active_record_cr.cr
+          crystal build --no-codegen --target "${{ matrix.target }}" src/schema_dump_cli.cr
+          crystal build --no-codegen --target "${{ matrix.target }}" src/schema_load_cli.cr
+          for spec in spec/*_spec.cr; do
+            case "$spec" in
+              spec/sqlite_oracle_spec.cr)  schema=spec/fixtures/sqlite_schema.cr ;;
+              spec/callbacks_enum_spec.cr) schema=spec/fixtures/callbacks_enum_schema.cr ;;
+              spec/scopes_spec.cr)          schema=spec/fixtures/scopes_schema.cr ;;
+              *)                            schema= ;;
+            esac
+            if [ -n "$schema" ]; then
+              CRAILS_SCHEMA="$schema" crystal build --no-codegen --target "${{ matrix.target }}" "$spec"
+            else
+              crystal build --no-codegen --target "${{ matrix.target }}" "$spec"
+            fi
+          done
+
+  # Full oracle spec suite natively on the three desktop OSes, against a
+  # local PostgreSQL. Five databases, all created by the steps below:
+  # crails_ar_test (fixtures: db/schema.cr via ar_schema_load + seed.sql),
+  # crails_ar_oracle (scratch: schema.cr-loaded, the before_all adds the
+  # auxiliary tables and the profiles unique index), crails_ar_mig +
+  # crails_ar_schema (migration/schema round-trip scratch, specs reset
+  # them), data_lake_development (read-only datalake fixture loaded from
+  # db/schema.cr through the ar_schema_load schema:load path).
+  #
+  # crystal-pg speaks the PostgreSQL wire protocol in pure Crystal (no
+  # libpq to link on any OS); sqlite3 links the system library (vcpkg on
+  # Windows, where it also provides the sqlite3 CLI the sqlite oracle
+  # specs shell out to). The encryption reverse check runs
+  # oracle/verify_encryption.rb with the real activerecord 8.1.4 gem.
+  # The sqlite fixture suites run as separate compilations with their
+  # schema pinned (one CRAILS_SCHEMA per compile).
+  spec:
+    name: Spec on ${{ matrix.os }} (crystal ${{ matrix.crystal }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  crystal: latest }
+          - { os: ubuntu-latest,  crystal: "1.21" } # minimum from shard.yml
+          - { os: macos-latest,   crystal: latest }
+          - { os: windows-latest, crystal: latest }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: ${{ matrix.crystal }}
+
+      # The encryption reverse oracle: the real activerecord gem decrypts
+      # the port's ciphertexts (spec runs ruby oracle/verify_encryption.rb).
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Install activerecord 8.1.4 (encryption reverse oracle)
+        run: gem install activerecord -v 8.1.4 --no-document
+
+      # --- Linux ---------------------------------------------------------
+      # PostgreSQL is preinstalled on the ubuntu image (stopped); libpq is
+      # not needed — crystal-pg is pure Crystal — only the server and psql.
+      - name: "Linux: start PostgreSQL, install sqlite3"
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev sqlite3
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres'"
+          for db in crails_ar_test crails_ar_oracle crails_ar_mig crails_ar_schema data_lake_development; do
+            sudo -u postgres createdb "$db"
+          done
+
+      # --- macOS ---------------------------------------------------------
+      # No preinstalled server; initdb runs as the `runner` user (superuser
+      # with trust auth), datadir in RUNNER_TEMP. sqlite3 CLI and the SDK's
+      # libsqlite3 are already part of the image.
+      - name: "macOS: start PostgreSQL"
+        if: runner.os == 'macOS'
+        run: |
+          brew install postgresql@16
+          PGBIN="$(brew --prefix postgresql@16)/bin"
+          "$PGBIN/initdb" -D "$RUNNER_TEMP/pgdata"
+          "$PGBIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -l "$RUNNER_TEMP/pg.log" -w start
+          for db in crails_ar_test crails_ar_oracle crails_ar_mig crails_ar_schema data_lake_development; do
+            "$PGBIN/createdb" "$db"
+          done
+
+      # --- Windows -------------------------------------------------------
+      # choco installs PostgreSQL 16 with the service auto-started (user
+      # postgres / password postgres). vcpkg provides sqlite3.lib for the
+      # link step, sqlite3.dll for the run and (tool feature) sqlite3.exe.
+      - name: "Windows: install PostgreSQL, create databases"
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install postgresql16 --params '/Password:postgres' -y
+          $pg = "C:\Program Files\PostgreSQL\16\bin"
+          Add-Content $env:GITHUB_PATH $pg
+          $ready = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            & "$pg\pg_isready" -h localhost -p 5432; if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $ready) { throw "PostgreSQL did not come up" }
+          $env:PGPASSWORD = 'postgres'
+          foreach ($db in "crails_ar_test","crails_ar_oracle","crails_ar_mig","crails_ar_schema","data_lake_development") {
+            & "$pg\createdb" -U postgres -h localhost $db
+            if ($LASTEXITCODE -ne 0) { throw "createdb $db failed" }
+          }
+      - name: "Windows: vcpkg sqlite3 (import lib, dll, CLI)"
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install "sqlite3[tool]:x64-windows"
+          $root = Split-Path -Parent (Get-Command vcpkg.exe).Source
+          "LIB=$root\installed\x64-windows\lib" >> $env:GITHUB_ENV
+          "$root\installed\x64-windows\bin" >> $env:GITHUB_PATH
+          "$root\installed\x64-windows\tools\sqlite3" >> $env:GITHUB_PATH
+
+      - name: Install shards
+        shell: bash
+        run: |
+          shards install 2>&1 | tee shards_ci.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Set database URLs
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Linux)   prefix="postgres://postgres:postgres@127.0.0.1:5432" ;;
+            macOS)   prefix="postgres://runner@127.0.0.1:5432" ;;
+            Windows) prefix="postgres://postgres:postgres@127.0.0.1:5432" ;;
+          esac
+          {
+            echo "PG_PREFIX=$prefix"
+            echo "AR_TEST_URL=$prefix/crails_ar_test"
+            echo "AR_ORACLE_URL=$prefix/crails_ar_oracle"
+            echo "AR_MIGRATIONS_URL=$prefix/crails_ar_mig"
+            echo "AR_SCHEMA_URL=$prefix/crails_ar_schema"
+            echo "DATABASE_URL=$prefix/data_lake_development"
+          } >> "$GITHUB_ENV"
+
+      # db/schema.cr is the single source of truth: load it into the
+      # fixtures, oracle and datalake databases (the crails db:schema:load
+      # path — ar_schema_load compiles a runner from the repo root), then
+      # seed the fixtures. The migration/schema scratch databases are reset
+      # by the specs themselves.
+      - name: Load db/schema.cr and seed fixtures
+        shell: bash
+        run: |
+          set -e
+          crystal run src/schema_load_cli.cr "$PG_PREFIX/crails_ar_test"
+          crystal run src/schema_load_cli.cr "$PG_PREFIX/crails_ar_oracle"
+          crystal run src/schema_load_cli.cr "$PG_PREFIX/data_lake_development"
+          psql "$PG_PREFIX/crails_ar_test" -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql
+
+      - name: Spec (PG oracle, fixtures, datalake, migrations, schema, sqlite)
+        shell: bash
+        run: |
+          crystal spec 2>&1 | tee spec_ci.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Spec (fixture-schema compilations)
+        shell: bash
+        run: |
+          set -e
+          CRAILS_SCHEMA=spec/fixtures/sqlite_schema.cr crystal spec spec/sqlite_oracle_spec.cr
+          CRAILS_SCHEMA=spec/fixtures/callbacks_enum_schema.cr crystal spec spec/callbacks_enum_spec.cr
+          CRAILS_SCHEMA=spec/fixtures/scopes_schema.cr crystal spec spec/scopes_spec.cr
+
+      # Log tails into the step summary (visible on the run page without
+      # sign-in) and as error annotations (GitHub shows at most 10 per job).
+      - name: "Diagnostics: dump log tails"
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "### shards_ci.log tail (${{ matrix.os }})"
+            echo '```'
+            tail -n 40 shards_ci.log 2>/dev/null || true
+            echo '```'
+            echo "### spec_ci.log tail"
+            echo '```'
+            tail -n 60 spec_ci.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for log in spec_ci.log shards_ci.log; do
+            [ -f "$log" ] || continue
+            tail -n 4 "$log" | sed 's/^/::error::/'
+          done
+          [ -f shards_ci.log ] || [ -f spec_ci.log ] || \
+            echo "::error::no logs — the failure happened before Install shards"

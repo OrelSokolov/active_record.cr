@@ -114,13 +114,12 @@ module ActiveRecord
         __cb_skip_unless({{cond}}, true)
         __cb_skip_if({{not_cond}}, true)
         {% if method_name && method_name.is_a?(ProcLiteral) %}
-          {{method_name}}.call
+          {{method_name}}.call == false ? false : true
         {% elsif method_name %}
-          {{method_name.id}}
+          {{method_name.id}} == false ? false : true
         {% else %}
           ({{block.body}}) == false ? false : true
         {% end %}
-        true
       end
     end
 
@@ -132,13 +131,12 @@ module ActiveRecord
         __cb_skip_unless({{cond}}, true)
         __cb_skip_if({{not_cond}}, true)
         {% if method_name && method_name.is_a?(ProcLiteral) %}
-          {{method_name}}.call
+          {{method_name}}.call == false ? false : true
         {% elsif method_name %}
-          {{method_name.id}}
+          {{method_name.id}} == false ? false : true
         {% else %}
           ({{block.body}}) == false ? false : true
         {% end %}
-        true
       end
     end
 
@@ -150,13 +148,12 @@ module ActiveRecord
         __cb_skip_unless({{cond}}, true)
         __cb_skip_if({{not_cond}}, true)
         {% if method_name && method_name.is_a?(ProcLiteral) %}
-          {{method_name}}.call
+          {{method_name}}.call == false ? false : true
         {% elsif method_name %}
-          {{method_name.id}}
+          {{method_name.id}} == false ? false : true
         {% else %}
           ({{block.body}}) == false ? false : true
         {% end %}
-        true
       end
     end
 
@@ -168,13 +165,12 @@ module ActiveRecord
         __cb_skip_unless({{cond}}, true)
         __cb_skip_if({{not_cond}}, true)
         {% if method_name && method_name.is_a?(ProcLiteral) %}
-          {{method_name}}.call
+          {{method_name}}.call == false ? false : true
         {% elsif method_name %}
-          {{method_name.id}}
+          {{method_name.id}} == false ? false : true
         {% else %}
           ({{block.body}}) == false ? false : true
         {% end %}
-        true
       end
     end
 

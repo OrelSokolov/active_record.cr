@@ -174,7 +174,7 @@ if File.exists?(SCHEMA_PATH)
   found = false
   in_table = false
   File.each_line(SCHEMA_PATH) do |line|
-    if m = line.match(/^\s*create_table "((?:[^"\\]|\\.)*)"(?:, id: false)?, force: :cascade do \|t\|/)
+    if m = line.match(/^\s*create_table "((?:[^"\\]|\\.)*)"(?:, id: false|, primary_key: "[^"]+")?, force: :cascade do \|t\|/)
       in_table = (m[1] == TABLE)
       found = true if in_table
       next

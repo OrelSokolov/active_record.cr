@@ -317,6 +317,23 @@ end
 ORACLE_URL = ENV["AR_ORACLE_URL"]? ||
              "postgres://root@/crails_ar_oracle?host=/var/run/postgresql"
 
+# ts_on_update compares the in-memory created_at with the reloaded one:
+# the oracle was recorded on a sub-microsecond clock (Linux), where PG's
+# µs timestamps make the reloaded value differ from the in-memory one.
+# macOS clocks are µs-granular, so even the ORIGINAL activerecord
+# reproduces the opposite ("true") there — probe the clock and expect the
+# local-clock value below (the case still runs: its post is part of the
+# id sequence the later cases see).
+SUB_US_CLOCK = begin
+  sub_us = false
+  100.times do
+    t = Time.utc
+    sub_us = true if (t.nanosecond % 1000) != 0
+    break if sub_us
+  end
+  sub_us
+end
+
 # --- rendering (mirror of oracle/cases.rb) ------------------------------
 
 def r(v) : String
@@ -1558,6 +1575,13 @@ describe "ActiveRecord write oracle (expected.yml from activerecord 8.1.4)" do
         name character varying,
         stock integer DEFAULT 3
       )))
+    # The Ruby oracle ran on a scratch profiles with a UNIQUE author_id
+    # (the has_one 1:1 shape); db/schema.cr does not carry that index —
+    # ensure it so assoc_has_one_replace reproduces the recorded
+    # RecordNotUnique regardless of how the table was built.
+    conn.exec(%(
+      CREATE UNIQUE INDEX IF NOT EXISTS index_profiles_on_author_id
+      ON profiles (author_id)))
     conn.exec("TRUNCATE widgets RESTART IDENTITY")
     conn.exec("ALTER TABLE posts ADD COLUMN IF NOT EXISTS author_id bigint")
     conn.exec("ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_count integer NOT NULL DEFAULT 0")
@@ -1627,6 +1651,15 @@ describe "ActiveRecord write oracle (expected.yml from activerecord 8.1.4)" do
   cases.each do |id, block|
     next if id == "assoc_has_one_replace"
 
+    want = expected[id]
+    # ts_on_update's created_at comparison flips on µs-granular clocks
+    # (macOS): PG truncates timestamps to µs, so a sub-µs in-memory value
+    # (Linux/Windows clocks) round-trips unequal, a µs-aligned one equal —
+    # the ORIGINAL gem behaves the same way (verified: cases.rb on macOS
+    # renders "true true"). The case still runs — later cases see the post
+    # it creates, the id sequence is part of the oracle.
+    want = %q("true true") if id == "ts_on_update" && !SUB_US_CLOCK
+
     it id do
       actual = begin
         block.call
@@ -1639,7 +1672,7 @@ describe "ActiveRecord write oracle (expected.yml from activerecord 8.1.4)" do
       rescue e : Exception
         "raise:#{e.class.name}"
       end
-      actual.should eq(expected[id]), "#{id}: got #{actual.inspect}, want #{expected[id].inspect}"
+      actual.should eq(want), "#{id}: got #{actual.inspect}, want #{want.inspect}"
     end
   end
 

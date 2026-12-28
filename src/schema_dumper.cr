@@ -151,7 +151,21 @@ module ActiveRecord
 
         tables.each do |table, cols|
           s << '\n'
-          opts = pk_columns[table]? ? "" : ", id: false"
+          # pk column (pg_index.indisprimary): a custom-NAMED serial pk
+          # ("widgets" → uid) must be emitted as primary_key: "uid" — the
+          # column itself is skipped below like the implicit id, and without
+          # the option a reload would resurrect a plain "id" pk. Non-serial
+          # custom pks keep the historical shape (column listed, implicit id).
+          pk = pk_columns[table]?
+          pk_serial = !pk.nil? && cols.any? { |c| c[1] == pk && c[4].to_s.starts_with?("nextval(") }
+          opts =
+            if pk_serial && pk != "id"
+              %(, primary_key: #{pk.inspect})
+            elsif pk.nil?
+              ", id: false"
+            else
+              ""
+            end
           s << %(  create_table #{table.inspect}#{opts}, force: :cascade do |t|\n)
           cols.each do |(tname, cname, udt, nullable, default, len, nprec, nscale, dprec)|
             next if cname == (pk_columns[table]? || "id") && default.to_s.starts_with?("nextval(")
