@@ -239,7 +239,7 @@ jobs:
           crystal spec 2>&1 | tee spec_ci.log
           rc=${PIPESTATUS[0]}
           set -e
-          [ $rc -ne 0 ] && tail -n 12 spec_ci.log | sed 's/^/::error::spec /' || true
+          [ $rc -ne 0 ] && { sed -n '/^Failures:/,/^$/p' spec_ci.log | head -n 10 | sed 's/^/::error::fail /'; tail -n 6 spec_ci.log | sed 's/^/::error::spec /'; } || true
           exit $rc
 
       - name: Spec (fixture-schema compilations)
@@ -269,40 +269,42 @@ jobs:
         if: failure()
         shell: bash
         run: |
+          set +e   # probes must never break this step
           {
             echo "### load_debug.log (${{ matrix.os }})"
             echo '```'
-            cat load_debug.log 2>/dev/null || true
+            cat load_debug.log 2>/dev/null
             echo '```'
             echo "### shards_ci.log tail"
             echo '```'
-            tail -n 40 shards_ci.log 2>/dev/null || true
+            tail -n 40 shards_ci.log 2>/dev/null
             echo '```'
             echo "### spec_ci.log tail"
             echo '```'
-            tail -n 60 spec_ci.log 2>/dev/null || true
+            tail -n 60 spec_ci.log 2>/dev/null
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          # CRLF evidence first: a Windows checkout (core.autocrlf) breaks
-          # the byte-exact dump comparison in schema_spec
-          echo "::error::crlf schema_expected.cr: $(grep -c $'\r' oracle/schema_expected.cr 2>/dev/null || echo 0) CR lines; db/schema.cr: $(grep -c $'\r' db/schema.cr 2>/dev/null || echo 0) CR lines"
+          # CRLF evidence: a Windows checkout (core.autocrlf) breaks the
+          # byte-exact dump comparison in schema_spec
+          cr_got=$(grep -c $'\r' oracle/schema_expected.cr 2>/dev/null)
+          cr_db=$(grep -c $'\r' db/schema.cr 2>/dev/null)
+          echo "::error::crlf schema_expected.cr=${cr_got:-0} db/schema.cr=${cr_db:-0}"
           # the got/want diff from the giant schema_spec failure message
-          sed -n '/^got:$/,/^want:$/p' spec_ci.log 2>/dev/null | sed 's/^ *//; /^$/d' > /tmp/got.txt || true
-          sed -n '/^want:$/,/^     #\|^     Failure/p' spec_ci.log 2>/dev/null | sed 's/^ *//; /^$/d' > /tmp/want.txt || true
+          sed -n '/^got:$/,/^want:$/p' spec_ci.log 2>/dev/null | sed 's/^ *//; /^$/d' > /tmp/got.txt
+          sed -n '/^want:$/,/^     #\|^     Failure/p' spec_ci.log 2>/dev/null | sed 's/^ *//; /^$/d' > /tmp/want.txt
           if [ -s /tmp/got.txt ] && [ -s /tmp/want.txt ]; then
-            diff /tmp/got.txt /tmp/want.txt 2>/dev/null | head -n 14 | sed 's/^/::error::diff /' || true
+            diff /tmp/got.txt /tmp/want.txt 2>/dev/null | head -n 14 | sed 's/^/::error::diff /'
           fi
-          tail -n 8 load_debug.log 2>/dev/null | sed 's/^/::error::load /' || true
+          tail -n 8 load_debug.log 2>/dev/null | sed 's/^/::error::load /'
           echo "::error::sqlite $(sqlite3 --version 2>&1 | head -n 1)"
           if echo "CREATE VIRTUAL TABLE probe USING fts5(b);" | sqlite3 :memory: >/dev/null 2>&1; then
             echo "::error::sqlite-cli FTS5: yes"
           else
             echo "::error::sqlite-cli FTS5: NO — $(echo 'CREATE VIRTUAL TABLE probe USING fts5(b);' | sqlite3 :memory: 2>&1 | head -n 1)"
           fi
-          grep -B3 "got:" spec_ci.log fixture_*.log 2>/dev/null | head -n 12 | sed 's/^/::error::/' || true
-          psql -tAc "select version()" "$PG_PREFIX/crails_ar_test" 2>/dev/null | sed 's/^/::error::pg /' || true
-          [ -f shards_ci.log ] || [ -f spec_ci.log ] || \
-            echo "::error::no logs — the failure happened before Install shards"
+          grep -B3 "got:" spec_ci.log fixture_*.log 2>/dev/null | head -n 12 | sed 's/^/::error::/'
+          psql -tAc "select version()" "$PG_PREFIX/crails_ar_test" 2>/dev/null | sed 's/^/::error::pg /'
+          exit 0
 
       # The full logs as an artifact (download needs sign-in, but the run
       # page exposes them to the repo owner).
