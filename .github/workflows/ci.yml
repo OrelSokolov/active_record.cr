@@ -190,18 +190,25 @@ jobs:
       # fixtures, oracle and datalake databases (the crails db:schema:load
       # path — ar_schema_load compiles a runner from the repo root), then
       # seed the fixtures. The migration/schema scratch databases are reset
-      # by the specs themselves. The row counts are error annotations:
-      # API-readable without sign-in, they pin down "the seed did not land"
-      # vs "something wiped it later".
+      # by the specs themselves. Everything is teed into load_debug.log —
+      # the artifact carries it, and the post-seed row count is an error
+      # annotation (API-readable without sign-in).
       - name: Load db/schema.cr and seed fixtures
         shell: bash
         run: |
-          set -e
-          crystal run src/schema_load_cli.cr -- "$PG_PREFIX/crails_ar_test"
-          crystal run src/schema_load_cli.cr -- "$PG_PREFIX/crails_ar_oracle"
-          crystal run src/schema_load_cli.cr -- "$PG_PREFIX/data_lake_development"
-          psql "$PG_PREFIX/crails_ar_test" -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql
-          seeded=$(psql "$PG_PREFIX/crails_ar_test" -tc "select count(*) from posts" | tr -d ' \n')
+          set -eo pipefail
+          {
+            echo "=== schema loads ==="
+            for db in crails_ar_test crails_ar_oracle data_lake_development; do
+              echo "--- $db"
+              crystal run src/schema_load_cli.cr -- "$PG_PREFIX/$db"
+            done
+            echo "=== seed ==="
+            psql "$PG_PREFIX/crails_ar_test" -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql
+            echo "=== probe: posts count in crails_ar_test ==="
+            psql "$PG_PREFIX/crails_ar_test" -tc "select count(*) from posts"
+          } 2>&1 | tee load_debug.log
+          seeded=$(tail -n 1 load_debug.log | tr -d ' \n')
           [ "$seeded" = "5" ] || echo "::error::crails_ar_test posts after seed: '$seeded' (want 5)"
 
       - name: Spec (PG oracle, fixtures, datalake, migrations, schema, sqlite)
@@ -222,17 +229,20 @@ jobs:
           [ ${PIPESTATUS[0]} -ne 0 ] && status=1
           exit $status
 
-      # Log tails into the step summary (visible on the run page without
-      # sign-in) and as error annotations (GitHub shows at most 10 per job).
-      # The Expected/got pairs and the fixtures-DB dump go into annotations
-      # too — they are readable through the API without sign-in, unlike the
-      # full logs (which the artifact carries).
+      # The most valuable probes go FIRST — GitHub caps annotations (~10
+      # error lines per step), everything after the cap is dropped. They
+      # are readable through the API without sign-in, unlike the full
+      # logs (which the artifact and the step summary carry).
       - name: "Diagnostics: dump log tails"
         if: failure()
         shell: bash
         run: |
           {
-            echo "### shards_ci.log tail (${{ matrix.os }})"
+            echo "### load_debug.log (${{ matrix.os }})"
+            echo '```'
+            cat load_debug.log 2>/dev/null || true
+            echo '```'
+            echo "### shards_ci.log tail"
             echo '```'
             tail -n 40 shards_ci.log 2>/dev/null || true
             echo '```'
@@ -241,34 +251,31 @@ jobs:
             tail -n 60 spec_ci.log 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          grep -B3 "got:" spec_ci.log fixture_*.log 2>/dev/null | head -n 20 | sed 's/^/::error::/' || true
+          tail -n 8 load_debug.log 2>/dev/null | sed 's/^/::error::load /' || true
+          echo "::error::sqlite $(sqlite3 --version 2>&1 | head -n 1)"
+          if echo "CREATE VIRTUAL TABLE probe USING fts5(b);" | sqlite3 :memory: >/dev/null 2>&1; then
+            echo "::error::sqlite-cli FTS5: yes"
+          else
+            echo "::error::sqlite-cli FTS5: NO — $(echo 'CREATE VIRTUAL TABLE probe USING fts5(b);' | sqlite3 :memory: 2>&1 | head -n 1)"
+          fi
+          grep -B3 "got:" spec_ci.log fixture_*.log 2>/dev/null | head -n 12 | sed 's/^/::error::/' || true
           psql "$PG_PREFIX/crails_ar_test" -tc "select version()" 2>/dev/null | sed 's/^/::error::pg /' || true
-          psql "$PG_PREFIX/crails_ar_test" -c \
-            "select id, title, views, score, rating, published, published_at, tags, (created_at is not null) as has_ts from posts order by id limit 3" \
-            2>&1 | head -n 8 | sed 's/^/::error::DB /' || true
-          {
-            echo "::error::sqlite $(sqlite3 --version 2>&1 | head -n 1)"
-            if echo "CREATE VIRTUAL TABLE probe USING fts5(b);" | sqlite3 :memory: >/dev/null 2>&1; then
-              echo "::error::sqlite-cli FTS5: yes"
-            else
-              echo "::error::sqlite-cli FTS5: NO — $(echo 'CREATE VIRTUAL TABLE probe USING fts5(b);' | sqlite3 :memory: 2>&1 | head -n 1)"
-            fi
-          } || true
-          for log in spec_ci.log fixture_sqlite_oracle.log fixture_callbacks_enum.log fixture_scopes.log shards_ci.log; do
+          for log in spec_ci.log fixture_sqlite_oracle.log shards_ci.log; do
             [ -f "$log" ] || continue
-            tail -n 4 "$log" | sed 's/^/::error::/'
+            tail -n 2 "$log" | sed 's/^/::error::/'
           done
           [ -f shards_ci.log ] || [ -f spec_ci.log ] || \
             echo "::error::no logs — the failure happened before Install shards"
 
-      # The full logs as an artifact: downloadable through the API (no
-      # sign-in needed on a public repo), unlike the step logs.
+      # The full logs as an artifact (download needs sign-in, but the run
+      # page exposes them to the repo owner).
       - name: Upload diagnostics artifact
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: ci-diag-${{ matrix.os }}-${{ matrix.crystal }}
           path: |
+            load_debug.log
             spec_ci.log
             fixture_sqlite_oracle.log
             fixture_callbacks_enum.log
