@@ -216,6 +216,9 @@ jobs:
 
       # Log tails into the step summary (visible on the run page without
       # sign-in) and as error annotations (GitHub shows at most 10 per job).
+      # The Expected/got pairs and the fixtures-DB dump go into annotations
+      # too — they are readable through the API without sign-in, unlike the
+      # full logs.
       - name: "Diagnostics: dump log tails"
         if: failure()
         shell: bash
@@ -230,6 +233,11 @@ jobs:
             tail -n 60 spec_ci.log 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          grep -B3 "got:" spec_ci.log 2>/dev/null | head -n 30 | sed 's/^/::error::/' || true
+          psql "$PG_PREFIX/crails_ar_test" -tc "select version()" 2>/dev/null | sed 's/^/::error::pg /' || true
+          psql "$PG_PREFIX/crails_ar_test" -c \
+            "select id, title, views, score, rating, published, published_at, tags, (created_at is not null) as has_ts from posts order by id limit 3" \
+            2>&1 | head -n 8 | sed 's/^/::error::DB /' || true
           for log in spec_ci.log shards_ci.log; do
             [ -f "$log" ] || continue
             tail -n 4 "$log" | sed 's/^/::error::/'
