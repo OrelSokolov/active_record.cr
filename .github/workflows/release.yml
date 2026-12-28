@@ -56,9 +56,9 @@ jobs:
       - name: Load db/schema.cr and seed fixtures
         run: |
           set -e
-          crystal run src/schema_load_cli.cr "$PG_PREFIX/crails_ar_test"
-          crystal run src/schema_load_cli.cr "$PG_PREFIX/crails_ar_oracle"
-          crystal run src/schema_load_cli.cr "$PG_PREFIX/data_lake_development"
+          crystal run src/schema_load_cli.cr -- "$PG_PREFIX/crails_ar_test"
+          crystal run src/schema_load_cli.cr -- "$PG_PREFIX/crails_ar_oracle"
+          crystal run src/schema_load_cli.cr -- "$PG_PREFIX/data_lake_development"
           psql "$PG_PREFIX/crails_ar_test" -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql
       - name: Run spec suite
         run: |

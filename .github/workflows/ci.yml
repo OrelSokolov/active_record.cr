@@ -116,8 +116,9 @@ jobs:
 
       # --- macOS ---------------------------------------------------------
       # No preinstalled server; initdb runs as the `runner` user (superuser
-      # with trust auth), datadir in RUNNER_TEMP. sqlite3 CLI and the SDK's
-      # libsqlite3 are already part of the image.
+      # with trust auth), datadir in RUNNER_TEMP. postgresql@16 is keg-only:
+      # its bin (psql for the seed step) goes onto PATH. sqlite3 CLI and
+      # the SDK's libsqlite3 are already part of the image.
       - name: "macOS: start PostgreSQL"
         if: runner.os == 'macOS'
         run: |
@@ -128,6 +129,7 @@ jobs:
           for db in crails_ar_test crails_ar_oracle crails_ar_mig crails_ar_schema data_lake_development; do
             "$PGBIN/createdb" "$db"
           done
+          echo "$PGBIN" >> "$GITHUB_PATH"
 
       # --- Windows -------------------------------------------------------
       # choco installs PostgreSQL 16 with the service auto-started (user
@@ -193,9 +195,9 @@ jobs:
         shell: bash
         run: |
           set -e
-          crystal run src/schema_load_cli.cr "$PG_PREFIX/crails_ar_test"
-          crystal run src/schema_load_cli.cr "$PG_PREFIX/crails_ar_oracle"
-          crystal run src/schema_load_cli.cr "$PG_PREFIX/data_lake_development"
+          crystal run src/schema_load_cli.cr -- "$PG_PREFIX/crails_ar_test"
+          crystal run src/schema_load_cli.cr -- "$PG_PREFIX/crails_ar_oracle"
+          crystal run src/schema_load_cli.cr -- "$PG_PREFIX/data_lake_development"
           psql "$PG_PREFIX/crails_ar_test" -v ON_ERROR_STOP=1 -f spec/fixtures/seed.sql
 
       - name: Spec (PG oracle, fixtures, datalake, migrations, schema, sqlite)
