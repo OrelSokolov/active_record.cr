@@ -38,6 +38,10 @@ describe "ActiveRecord SQLite immediate transactions" do
   end
 
   after_all do
+    # Windows не удаляет файл, на который есть живой хендл: закрыть пул
+    # соединений до rm_f (как sqlite_oracle_spec); на POSIX
+    # unlink-открытого и так работает.
+    ActiveRecord::Base.connection.close
     FileUtils.rm_f(DB_PATH)
     FileUtils.rm_f("#{DB_PATH}-wal")
     FileUtils.rm_f("#{DB_PATH}-shm")
